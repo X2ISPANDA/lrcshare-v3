@@ -1,0 +1,4 @@
+[submodule "lyrico-plugin"]
+	path = lyrico-plugin
+	url = https://github.com/X2ISPANDA/Lyrico-Plugins.git
+	branch = feat/host-api5-esm
