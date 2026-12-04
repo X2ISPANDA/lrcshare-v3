@@ -60,7 +60,7 @@
           <div class="relative">
             <div class="text-3xl leading-none">{{ podiumEmoji[idx] }}</div>
             <div class="mt-1.5 text-xs font-medium text-white/75 tabular-nums">No.{{ entry.rank }}</div>
-            <div class="mt-2 text-xl font-bold truncate">{{ entry.item.name }}</div>
+            <div class="mt-2 text-xl font-bold truncate">{{ sponsorName(entry.item.name) }}</div>
             <div class="mt-1.5 tabular-nums">
               <span class="text-3xl font-extrabold">¥{{ formatAmount(entry.item.amount) }}</span><span class="text-base font-semibold opacity-80">{{ entry.item.suffix || '元' }}</span>
             </div>
@@ -100,7 +100,7 @@
               <span>No.{{ entry.rank }}</span>
               <span aria-hidden="true">{{ tierEmoji[entry.tier] }}</span>
             </div>
-            <div class="mt-1.5 font-bold text-gray-800 truncate max-w-full">{{ entry.item.name }}</div>
+            <div class="mt-1.5 font-bold text-gray-800 truncate max-w-full">{{ sponsorName(entry.item.name) }}</div>
             <span class="mt-2.5 inline-block px-3 py-1 rounded-full bg-gray-900 text-white text-xs font-semibold whitespace-nowrap tabular-nums">¥{{ formatAmount(entry.item.amount) }}{{ entry.item.suffix || '元' }}</span>
             <a
               v-if="entry.item.url"
@@ -123,6 +123,9 @@
         </div>
       </section>
     </template>
+
+    <!-- 匿名赞助标识说明固定置于赞助名单页最下方 -->
+    <p v-if="sponsors?.length" class="mt-4 text-center text-xs text-gray-400">* 无名大侠代表赞助时未留名</p>
   </main>
 
   <!-- 赞助二维码弹窗 -->
@@ -196,12 +199,18 @@ const rankedEntries = computed(() =>
     .map((item, i) => ({ item, rank: i + 1, tier: tierOf(amountOf(item)) })),
 )
 
+/** 空名称或纯空格名称统一按匿名赞助展示，不修改接口原始数据 */
+function sponsorName(name: string | null | undefined): string {
+  return name && name.trim() ? name : '无名大侠*'
+}
+
 /** 无搜索：Top3 领奖台；搜索时领奖台隐藏，结果全部进网格 */
 const top3 = computed(() => rankedEntries.value.slice(0, 3))
 const gridList = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   if (!kw) return rankedEntries.value.slice(3)
-  return rankedEntries.value.filter(e => e.item.name.toLowerCase().includes(kw))
+  // 搜索使用实际展示名称，确保可通过“无名大侠”找到匿名记录
+  return rankedEntries.value.filter(e => sponsorName(e.item.name).toLowerCase().includes(kw))
 })
 
 /** 领奖台名次用奖牌 emoji，淡化「封号」感 */

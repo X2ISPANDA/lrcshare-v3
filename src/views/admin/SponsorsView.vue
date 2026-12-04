@@ -25,7 +25,7 @@
         <el-table-column label="赞助者" min-width="140">
           <template #default="{ row }">
             <div class="flex items-center gap-2">
-              <span class="font-medium text-gray-800">{{ row.name }}</span>
+              <span class="font-medium text-gray-800">{{ sponsorName(row.name) }}</span>
             </div>
             <div v-if="row.title" class="text-xs text-gray-400 mt-0.5 truncate max-w-52" :title="row.title">{{ row.title }}</div>
           </template>
@@ -53,7 +53,7 @@
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0 flex items-center gap-2">
               <div class="min-w-0">
-                <div class="font-medium text-gray-800 truncate">{{ row.name }}</div>
+                <div class="font-medium text-gray-800 truncate">{{ sponsorName(row.name) }}</div>
                 <div v-if="row.title" class="text-xs text-gray-400 truncate">{{ row.title }}</div>
               </div>
             </div>
@@ -88,7 +88,7 @@
     <el-dialog v-model="showDialog" :title="editing ? '编辑赞助' : '新增赞助'" width="520px" :close-on-click-modal="false">
       <el-form :model="form" label-width="84px">
         <el-row :gutter="16">
-          <el-col :span="12"><el-form-item label="名称" required><el-input v-model="form.name" placeholder="赞助者名称" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="名称"><el-input v-model="form.name" placeholder="赞助者名称（选填）" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="日期"><el-date-picker v-model="form.datatime" type="date" value-format="YYYY-MM-DD" placeholder="选择日期" class="!w-full" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="16">
@@ -134,10 +134,16 @@ const tableRef = ref()
 
 const totalAmount = computed(() => sponsors.value.reduce((s, x) => s + parseFloat(x.amount || '0'), 0).toFixed(2))
 
+/** 空名称仅在展示层统一替换为匿名标识，数据库仍保存空字符串 */
+function sponsorName(name: string | null | undefined): string {
+  return name && name.trim() ? name : '无名大侠*'
+}
+
 const filteredList = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   if (!kw) return sponsors.value
-  return sponsors.value.filter(s => s.name?.toLowerCase().includes(kw) || s.descr?.toLowerCase().includes(kw))
+  // 与列表展示保持一致，匿名记录也可通过“无名大侠”搜索
+  return sponsors.value.filter(s => sponsorName(s.name).toLowerCase().includes(kw) || s.descr?.toLowerCase().includes(kw))
 })
 const pagedList = computed(() => filteredList.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 
@@ -201,10 +207,6 @@ function openEdit(row: Sponsor) {
 }
 
 async function save() {
-  if (!form.name.trim()) {
-    ElMessage.warning('请输入赞助者名称')
-    return
-  }
   const amountNum = parseFloat(form.amount)
   if (!form.amount.trim() || isNaN(amountNum) || amountNum <= 0) {
     ElMessage.warning('请输入正确的赞助金额')
@@ -213,6 +215,7 @@ async function save() {
   saving.value = true
   try {
     const payload = {
+      // 名称允许为空；仅输入空格时统一归一为空字符串，避免把匿名标识写入数据库
       name: form.name.trim(),
       amount: String(amountNum),
       datatime: form.datatime,
@@ -239,7 +242,7 @@ async function save() {
 
 async function removeOne(row: Sponsor) {
   try {
-    await ElMessageBox.confirm(`确定删除赞助记录「${row.name}」？`, '确认删除', { type: 'warning' })
+    await ElMessageBox.confirm(`确定删除赞助记录「${sponsorName(row.name)}」？`, '确认删除', { type: 'warning' })
     await adminApi.remove('sponsors', row.id)
     ElMessage.success('已删除')
     await load()
