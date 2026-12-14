@@ -12,7 +12,7 @@
         bg-adjustable
         :bg-position="artist.bg_position_y ?? 50"
         intro-title="歌手简介"
-        :intro-html="artist.bio ?? undefined"
+        :intro-html="introHtml"
         :preview-images="[avatar, artist.bg_image || heroBgUrl()]"
       >
         <div class="flex items-center gap-3 justify-center md:justify-start flex-wrap">
@@ -162,6 +162,7 @@ import { useSSGData } from '@/composables/useSSGData'
 import { useUiStore } from '@/stores/ui'
 import { ARTIST_TYPE_ICONS, ARTIST_TYPE_LABELS, ARTIST_TYPE_GRADIENTS } from '@/lib/constants'
 import { logoUrl, heroBgUrl } from '@/lib/imageSource'
+import { mdToHtml } from '@/lib/markdown'
 import AppIcon from '@/components/common/AppIcon.vue'
 import type { AlbumWithArtists, Artist, SongWithNames } from '@/lib/types'
 
@@ -215,6 +216,7 @@ const artist = computed(() => page.value?.artist)
 const songs = computed(() => page.value?.songs || [])
 const albums = computed(() => page.value?.albums || [])
 const avatar = computed(() => artist.value?.avatar || logoUrl())
+const introHtml = computed(() => mdToHtml(artist.value?.bio))
 
 useHead({
   title: computed(() => (artist.value ? `${artist.value.name} - LrcShare` : '艺术家详情 - LrcShare')),
