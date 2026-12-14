@@ -103,24 +103,118 @@ function checkEnv() {
   }
 }
 
-async function dumpTable(supabase, table) {
-  // 分页 select：Supabase REST 默认每页 1000，大表自动翻页
+// 分页请求容错：每页最多请求 4 次（首次 + 3 次重试），单次请求 60 秒超时。
+// 重试只覆盖临时网络/网关故障；明确的数据库、权限和参数错误不重试。
+const PAGE_SIZE = 1000
+const PAGE_TIMEOUT_MS = 60_000
+const PAGE_MAX_RETRIES = 3
+const PAGE_RETRY_DELAYS_MS = [1000, 2000, 4000]
+const RETRYABLE_NETWORK_PATTERN = /terminated|fetch failed|network\s*(?:error|failure)|socket hang up|other side closed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT)|ABORT_ERR|AbortError|timeout|timed out/i
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+// Supabase 普通查询通常不会 throw，而是把 TypeError/PostgrestError 放进 error。
+// 网络异常的关键原因还可能藏在 cause 链或 details 中，因此判断和日志都要逐层读取。
+function getErrorChain(error) {
+  const chain = []
+  const visited = new Set()
+  let current = error
+  while (current && typeof current === 'object' && !visited.has(current) && chain.length < 5) {
+    visited.add(current)
+    chain.push(current)
+    current = current.cause
+  }
+  return chain
+}
+
+function isRetryablePageError(error, status) {
+  if (status === 408 || status === 425 || status === 429 || status >= 500) return true
+  // 已收到明确 HTTP 4xx 响应时，通常是权限、SQL 或参数问题，重试不会改变结果。
+  if (status > 0) return false
+  const errorText = getErrorChain(error)
+    .map(item => `${item.name || ''} ${item.message || ''} ${item.code || ''} ${item.details || ''}`)
+    .join(' ')
+  return RETRYABLE_NETWORK_PATTERN.test(errorText)
+}
+
+function formatDumpError(error) {
+  const chain = getErrorChain(error)
+  if (!chain.length) return String(error)
+
+  const lines = []
+  chain.forEach((item, index) => {
+    const label = index === 0 ? '错误' : `原因 ${index}`
+    lines.push(`${label}：${item.name || 'Error'}: ${item.message || String(item)}`)
+    if (item.code) lines.push(`  code: ${item.code}`)
+    if (item.httpStatus || item.status) lines.push(`  status: ${item.httpStatus || item.status}`)
+    // PostgREST 的 details/hint 常包含 PostgreSQL 的原始报错和修复建议，不能只打印 message。
+    if (item.details) lines.push(`  details: ${item.details}`)
+    if (item.hint) lines.push(`  hint: ${item.hint}`)
+    if (item.stack) lines.push(item.stack)
+  })
+  return lines.join('\n')
+}
+
+class TablePageError extends Error {
+  constructor(table, from, status, cause) {
+    const page = Math.floor(from / PAGE_SIZE) + 1
+    super(`${table} 第 ${page} 页（from=${from}，to=${from + PAGE_SIZE - 1}）请求失败`, { cause })
+    this.name = 'TablePageError'
+    this.table = table
+    this.from = from
+    this.httpStatus = status
+  }
+}
+
+async function requestPage(supabase, table, from, onRetry) {
+  for (let attempt = 0; ; attempt++) {
+    let result
+    try {
+      result = await supabase
+        .from(table)
+        .select('*', { count: 'exact' })
+        .range(from, from + PAGE_SIZE - 1)
+        // 关闭依赖内部重试，避免与脚本外层重试叠加；统一由这里控制总次数和等待时间。
+        .retry(false)
+        // 超时覆盖 fetch 以及响应体读取，避免连接挂起时整个备份无限等待。
+        .abortSignal(AbortSignal.timeout(PAGE_TIMEOUT_MS))
+    } catch (error) {
+      // 兜底处理直接 reject 的实现；普通情况下 supabase-js 会返回 { error }。
+      result = { data: null, error, count: null, status: 0 }
+    }
+
+    const { data, error, count, status = 0 } = result || {}
+    if (!error) return { data, count }
+
+    if (attempt >= PAGE_MAX_RETRIES || !isRetryablePageError(error, status)) {
+      throw new TablePageError(table, from, status, error)
+    }
+
+    const delay = PAGE_RETRY_DELAYS_MS[attempt] ?? PAGE_RETRY_DELAYS_MS.at(-1)
+    onRetry?.({ attempt: attempt + 1, delay, error })
+    await sleep(delay)
+  }
+}
+
+async function dumpTable(supabase, table, progressPrefix = '') {
+  // 分页 select：Supabase REST 默认每页 1000，大表自动翻页。
+  // 只有整页成功后才追加数据，重试不会把同一页的部分结果重复写入 rows。
   const rows = []
   let from = 0
-  const pageSize = 1000
   let hasMore = true
   while (hasMore) {
-    const { data, error, count } = await supabase
-      .from(table)
-      .select('*', { count: 'exact' })
-      .range(from, from + pageSize - 1)
-    if (error) {
-      console.error(`  ❌ ${table} 导出失败：${error.message}`)
-      throw error
-    }
+    const { data, count } = await requestPage(supabase, table, from, ({ attempt, delay, error }) => {
+      const page = Math.floor(from / PAGE_SIZE) + 1
+      process.stdout.write('\n')
+      console.warn(`      ⚠️ ${table} 第 ${page} 页临时故障，第 ${attempt}/${PAGE_MAX_RETRIES} 次重试（${delay}ms 后）：${error?.message || error}`)
+      // 重试提示会换行，重新输出当前表的进度前缀，保持最终完成日志可读。
+      if (progressPrefix) process.stdout.write(progressPrefix)
+    })
     rows.push(...(data || []))
     hasMore = rows.length < count
-    from += pageSize
+    from += PAGE_SIZE
   }
   return rows
 }
@@ -146,14 +240,20 @@ async function main() {
   let totalRows = 0
   for (let i = 0; i < ALL_TABLES.length; i++) {
     const table = ALL_TABLES[i]
-    process.stdout.write(`   [${i + 1}/${ALL_TABLES.length}] ${table} ... `)
+    const progressPrefix = `   [${i + 1}/${ALL_TABLES.length}] ${table} ... `
+    process.stdout.write(progressPrefix)
     try {
-      const rows = await dumpTable(supabase, table)
+      const rows = await dumpTable(supabase, table, progressPrefix)
       dumpData.tables[table] = rows
       totalRows += rows.length
       console.log(`${rows.length} 行 ✅`)
-    } catch {
-      process.exit(1)
+    } catch (error) {
+      process.stdout.write('\n')
+      console.error(`  ❌ ${table} 导出失败，终止本次备份：`)
+      console.error(formatDumpError(error))
+      // 不用 process.exit 立即终止，避免管道中的完整错误日志尚未写完就被截断。
+      process.exitCode = 1
+      return
     }
   }
 
