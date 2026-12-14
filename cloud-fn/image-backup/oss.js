@@ -27,6 +27,9 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 /** 抓图超时（B站图床正常情况下毫秒级返回） */
 const FETCH_TIMEOUT_MS = 15000
 
+/** 重定向最大跳数（防 302 链过长，配合每跳 SSRF 复检） */
+const MAX_REDIRECTS = 3
+
 function getConfig() {
   const region = process.env.OSS_REGION
   const bucket = process.env.OSS_BUCKET
@@ -145,6 +148,19 @@ export function isAliyunOssUrl(url) {
 }
 
 /**
+ * SSRF 防护：命中返回 true 表示目标为内网/保留地址，应拒绝抓取。
+ * 覆盖：localhost、纯 IPv4 字面量（图床均为域名，直接 IP 一律拒绝，含私网/环回/云元数据）、
+ * IPv6 环回（::1 / ::ffff:127.x）与链路本地（fe80::）。
+ */
+function isBlockedHost(hostname) {
+  const h = hostname.toLowerCase()
+  if (h === 'localhost' || h.endsWith('.localhost')) return true
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true
+  if (h === '::1' || h.startsWith('::ffff:127.') || /^fe80:/i.test(h)) return true
+  return false
+}
+
+/**
  * 外链图片 → OSS 备份（内容寻址去重）。
  * @param {string} sourceUrl 外链图片地址（http/https）
  * @returns {Promise<{url:string, key:string, sha256:string, size:number, contentType:string, cached:boolean}>}
@@ -160,18 +176,36 @@ export async function backupImage(sourceUrl) {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw new Error('仅支持 http/https 图片地址')
   }
+  if (isBlockedHost(u.hostname)) {
+    throw new Error('图片地址不允许抓取内网/保留地址')
+  }
 
-  // 抓取源图：限制超时、跟随重定向（部分图床会 302 到实际 CDN 节点）
+  // 抓取源图：手动跟随重定向（最多 MAX_REDIRECTS 跳，部分图床会 302 到 CDN 节点），
+  // 每一跳发起前做 SSRF 域名复检，防止「公网 302 到内网」绕过
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS)
   let res
   try {
-    res = await fetch(sourceUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: ctrl.signal,
-      headers: { Accept: 'image/*' },
-    })
+    let currentUrl = sourceUrl
+    for (let hop = 0; ; hop++) {
+      res = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: ctrl.signal,
+        headers: { Accept: 'image/*' },
+      })
+      if (res.status >= 300 && res.status < 400) {
+        if (hop >= MAX_REDIRECTS) throw new Error('重定向次数超过上限')
+        const loc = res.headers.get('location')
+        if (!loc) throw new Error(`重定向缺少 Location（HTTP ${res.status}）`)
+        currentUrl = new URL(loc, currentUrl).toString()
+        if (isBlockedHost(new URL(currentUrl).hostname)) {
+          throw new Error('重定向目标不允许抓取内网/保留地址')
+        }
+        continue
+      }
+      break
+    }
   } catch (e) {
     throw new Error(`抓取源图失败：${e?.name === 'AbortError' ? '超时' : (e?.message || '网络错误')}`)
   } finally {
