@@ -21,6 +21,15 @@ export interface ChangelogDate {
 
 export const changelog: ChangelogDate[] = [
   {
+    "date": "2026-12-16",
+    "entries": [
+      {
+        "title": "修复数据库备份遗漏自增属性的问题",
+        "body": "结构备份现在会完整保留 identity 与序列归属；恢复历史备份时会显式写入原 ID，并在导入后校准序列，避免新增专辑、歌曲贡献关系或歌词存疑记录时出现空 ID、主键冲突。旧备份中遗漏的自增默认值也会在恢复时自动补回。"
+      }
+    ]
+  },
+  {
     "date": "2026-12-14",
     "entries": [
       {

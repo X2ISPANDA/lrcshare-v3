@@ -310,7 +310,9 @@ async function restoreToSupabase(dump, opts) {
 
   // 查询所有生成列 + 列类型，INSERT 时正确序列化
   const generatedCols = new Set()
+  const identityTables = new Set()
   const colTypes = {} // { "table.col": "text[]" | "jsonb" | ... }
+  let syncTableSequences = null
   const pgHost = process.env.BACKUP_SUPABASE_HOST
   const pgPass = process.env.BACKUP_SUPABASE_PASSWORD
   let pgClient = null
@@ -325,17 +327,78 @@ async function restoreToSupabase(dump, opts) {
     const { rows } = await pgClient.query(`
       SELECT c.relname AS table_name, a.attname AS column_name,
              a.attgenerated AS generated,
-             format_type(a.atttypid, a.atttypmod) AS data_type
+             a.attidentity AS identity_kind,
+             format_type(a.atttypid, a.atttypmod) AS data_type,
+             pg_get_expr(ad.adbin, ad.adrelid) AS default_expr,
+             pg_get_serial_sequence(n.nspname || '.' || c.relname, a.attname) AS owned_sequence
       FROM pg_attribute a
       JOIN pg_class c ON c.oid = a.attrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_attrdef ad ON ad.adrelid = c.oid AND ad.adnum = a.attnum
       WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
     `)
+    const { rows: sequenceRows } = await pgClient.query(`
+      SELECT c.relname AS sequence_name
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind = 'S'
+    `)
+    const availableSequences = new Set(sequenceRows.map(r => r.sequence_name))
+    const sequenceColumns = new Map()
+    const bareSequenceName = value => String(value || '').split('.').pop().replace(/^"|"$/g, '').replace(/""/g, '"')
+    const quoteIdent = value => `"${String(value).replace(/"/g, '""')}"`
+    const quoteLiteral = value => `'${String(value).replace(/'/g, "''")}'`
+
     for (const r of rows) {
-      colTypes[`${r.table_name}.${r.column_name}`] = r.data_type
-      if (r.generated === 's') generatedCols.add(`${r.table_name}.${r.column_name}`)
+      const key = `${r.table_name}.${r.column_name}`
+      colTypes[key] = r.data_type
+      if (r.generated === 's') generatedCols.add(key)
+      if (r.identity_kind) identityTables.add(r.table_name)
+
+      const defaultMatch = /nextval\('([^']+)'::regclass\)/.exec(r.default_expr || '')
+      let sequence = bareSequenceName(r.owned_sequence || defaultMatch?.[1])
+      let repairOwnership = false
+      let repairDefault = false
+
+      // 兼容旧版 export_schema：只导出了独立序列，丢失 identity/默认值/OWNED BY。
+      // 只有下面按 <table>_<column>_seq 明确推断出的旧备份序列才补归属和默认值；
+      // 已有 nextval 默认值但缺少归属的自定义序列只用于校准，不能改归到当前列。
+      if (!sequence && !r.default_expr && !r.identity_kind && ['bigint', 'integer'].includes(r.data_type)) {
+        const candidate = `${r.table_name}_${r.column_name}_seq`
+        if (availableSequences.has(candidate)) {
+          sequence = candidate
+          repairOwnership = true
+          repairDefault = true
+        }
+      }
+      if (!sequence) continue
+
+      if (opts.backup && !opts.dryRun && (repairOwnership || repairDefault)) {
+        await pgClient.query(`ALTER SEQUENCE ${quoteIdent(sequence)} OWNED BY ${quoteIdent(r.table_name)}.${quoteIdent(r.column_name)}`)
+        if (repairDefault) {
+          await pgClient.query(`ALTER TABLE ${quoteIdent(r.table_name)} ALTER COLUMN ${quoteIdent(r.column_name)} SET DEFAULT nextval(${quoteLiteral(`public.${sequence}`)}::regclass)`)
+        }
+      }
+      if (!sequenceColumns.has(r.table_name)) sequenceColumns.set(r.table_name, [])
+      sequenceColumns.get(r.table_name).push({ column: r.column_name, sequence })
     }
     if (generatedCols.size) console.log(`   ℹ️  检测到 ${generatedCols.size} 个生成列，INSERT 时将跳过`)
+
+    // 显式 ID 导入不会推进 identity/sequence；每张表导入后按实际最大值校准，避免后续写入主键冲突。
+    syncTableSequences = async table => {
+      if (opts.dryRun || !sequenceColumns.has(table)) return
+      for (const item of sequenceColumns.get(table)) {
+        const tableIdent = quoteIdent(table)
+        const columnIdent = quoteIdent(item.column)
+        const maxResult = await pgClient.query(`SELECT COALESCE(max(${columnIdent}), 0)::bigint AS max_id FROM ${tableIdent}`)
+        const maxId = BigInt(maxResult.rows[0].max_id)
+        if (maxId > 0) {
+          await pgClient.query('SELECT setval($1::regclass, $2::bigint, true)', [`public.${item.sequence}`, maxId.toString()])
+        } else {
+          await pgClient.query('SELECT setval($1::regclass, 1, false)', [`public.${item.sequence}`])
+        }
+      }
+    }
   }
 
   const { tables } = dump
@@ -393,10 +456,13 @@ async function restoreToSupabase(dump, opts) {
             values.push(v)
           })
         })
-        const sql = `INSERT INTO "${table}" (${colList}) VALUES ${placeholders.join(', ')}`
+        const overridingIdentity = identityTables.has(table) ? ' OVERRIDING SYSTEM VALUE' : ''
+        const sql = `INSERT INTO "${table}" (${colList})${overridingIdentity} VALUES ${placeholders.join(', ')}`
         await pgClient.query(sql, values)
         inserted += batch.length
       }
+      // 显式 id 不会推进 identity；导入后统一按当前最大 id 校准序列。
+      await syncTableSequences?.(table)
       totalRows += inserted
       console.log(`${inserted}/${rows.length} 行 ✅`)
       continue

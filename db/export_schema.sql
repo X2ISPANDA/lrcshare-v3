@@ -44,6 +44,19 @@ BEGIN
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind = 'S'
+      -- IDENTITY 序列由 CREATE TABLE ... AS IDENTITY 自动创建，不能重复 CREATE。
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pg_depend dep
+        JOIN pg_attribute a
+          ON a.attrelid = dep.refobjid
+         AND a.attnum = dep.refobjsubid
+        WHERE dep.objid = c.oid
+          AND dep.classid = 'pg_class'::regclass
+          AND dep.refclassid = 'pg_class'::regclass
+          AND dep.deptype = 'i'
+          AND a.attidentity <> ''
+      )
     ORDER BY c.relname
   LOOP
     ddl := ddl || format('CREATE SEQUENCE %I;', r.seq_name) || E'\n';
@@ -68,6 +81,7 @@ BEGIN
         format_type(a.atttypid, a.atttypmod) AS data_type,
         a.attnotnull AS not_null,
         a.attgenerated AS generated,
+        a.attidentity AS identity_kind,
         pg_get_expr(ad.adbin, ad.adrelid) AS default_expr
       FROM pg_attribute a
       LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
@@ -80,6 +94,11 @@ BEGIN
       IF col.generated = 's' THEN
         -- 生成列：GENERATED ALWAYS AS (expr) STORED
         ddl := ddl || ' GENERATED ALWAYS AS (' || col.default_expr || ') STORED';
+      ELSIF col.identity_kind IN ('a', 'd') THEN
+        -- IDENTITY 不在 pg_attrdef 中，必须读取 attidentity，否则恢复后不会自动生成 ID。
+        ddl := ddl || ' GENERATED ' ||
+          CASE WHEN col.identity_kind = 'a' THEN 'ALWAYS' ELSE 'BY DEFAULT' END ||
+          ' AS IDENTITY';
       ELSIF col.default_expr IS NOT NULL THEN
         ddl := ddl || ' DEFAULT ' || col.default_expr;
       END IF;
@@ -109,6 +128,26 @@ BEGIN
 
     ddl := ddl || ');' || E'\n\n';
   END LOOP;
+
+  -- 普通 serial / nextval 序列的列归属；IDENTITY 由系统维护，无需重复指定。
+  FOR r IN
+    SELECT seq.relname AS seq_name, tbl.relname AS table_name, attr.attname AS column_name
+    FROM pg_depend dep
+    JOIN pg_class seq ON seq.oid = dep.objid
+    JOIN pg_namespace seq_ns ON seq_ns.oid = seq.relnamespace
+    JOIN pg_class tbl ON tbl.oid = dep.refobjid
+    JOIN pg_attribute attr ON attr.attrelid = dep.refobjid AND attr.attnum = dep.refobjsubid
+    WHERE seq_ns.nspname = 'public'
+      AND seq.relkind = 'S'
+      AND dep.classid = 'pg_class'::regclass
+      AND dep.refclassid = 'pg_class'::regclass
+      AND dep.deptype = 'a'
+    ORDER BY tbl.relname, attr.attname, seq.relname
+  LOOP
+    ddl := ddl || format('ALTER SEQUENCE %I OWNED BY %I.%I;',
+      r.seq_name, r.table_name, r.column_name) || E'\n';
+  END LOOP;
+  ddl := ddl || E'\n';
 
   -- ── 4. 约束（外键 / 唯一 / 检查，非主键）──────────────────
   ddl := ddl || '-- Constraints (FK / Unique / Check)' || E'\n';
