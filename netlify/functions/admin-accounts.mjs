@@ -1,16 +1,17 @@
 /**
  * POST /api/admin/accounts
- * action: list | update | legacy-list | invite-create | invite-revoke
- * Supabase 管理员专用：维护作者目录、标签、历史贡献者映射和邀请激活。
- * 不返回邮箱、密码哈希、会话或完整联系方式。
+ * action: list | update | contact-emails | profile-update | profile-clear | legacy-list | invite-create | invite-revoke
+ * Supabase 管理员专用：维护作者目录、标签、账号展示资料和邀请激活。
+ * 不返回邮箱（contact-emails 仅供审核通知取件）、密码哈希、会话或完整联系方式。
  */
 import { getAuthPool } from './_lib/auth-db.mjs'
 import { assertSupabaseAdmin } from './admin-auth-users.mjs'
 import { handleUserError, json, readJsonBody } from './_lib/user-http.mjs'
+import { validateContact } from './_lib/contact-value.mjs'
+import { invalidatePublicProfiles } from './_lib/comments-store.mjs'
 import {
   createInviteToken,
   revokeActiveInvitesForUser,
-  revokeInviteByContributorId,
 } from './_lib/invite-store.mjs'
 
 function cleanTags(value) {
@@ -49,22 +50,24 @@ export default async request => {
     const pool = getAuthPool()
 
     if (body.action === 'legacy-list') {
+      // 历史贡献者已全部迁入账号体系：列表直接读 auth_user，不再 JOIN public.contributors
       const query = typeof body.query === 'string' ? body.query.trim().slice(0, 100) : ''
       const limit = Math.min(200, Math.max(1, Number(body.limit) || 100))
       const values = []
-      let where = ''
+      let where = 'WHERE u.contributor_legacy_id IS NOT NULL'
       if (query) {
         values.push(`%${query}%`)
-        where = `WHERE c.name ILIKE $${values.length} OR c.id ILIKE $${values.length}`
+        where += ` AND (u.name ILIKE $${values.length} OR u.id ILIKE $${values.length} OR u.contributor_legacy_id ILIKE $${values.length})`
       }
       values.push(limit)
       const result = await pool.query(
-        `SELECT c.id,
-                c.name,
-                c.avatar,
-                c.is_owner,
-                c.created_at,
-                (nullif(c.contact_value->>'email', '') IS NOT NULL) AS has_legacy_email,
+        `SELECT u.id,
+                u.name,
+                u.image AS avatar,
+                u.is_owner,
+                u."createdAt" AS created_at,
+                u.contributor_legacy_id,
+                (NULLIF(u.contact_value->>'email', '') IS NOT NULL) AS has_legacy_email,
                 u.id AS account_id,
                 u.status AS account_status,
                 u."emailVerified" AS email_verified,
@@ -78,8 +81,7 @@ export default async request => {
                   AND i.revoked_at IS NULL
                   AND i.expires_at > now()
                 ) AS invite_active
-           FROM public.contributors c
-           LEFT JOIN identity.auth_user u ON u.contributor_legacy_id = c.id
+           FROM identity.auth_user u
            LEFT JOIN LATERAL (
              SELECT latest.id, latest.expires_at, latest.used_at, latest.revoked_at
                FROM identity.auth_invite_token latest
@@ -88,7 +90,7 @@ export default async request => {
               LIMIT 1
            ) i ON true
            ${where}
-           ORDER BY c.is_owner DESC, c.created_at ASC NULLS LAST, c.id
+           ORDER BY u.is_owner DESC, u."createdAt" ASC
            LIMIT $${values.length}`,
         values,
       )
@@ -96,80 +98,28 @@ export default async request => {
     }
 
     if (body.action === 'invite-create') {
-      const contributorId = String(body.contributor_id || '').trim()
-      if (!/^[A-Za-z0-9_-]{1,100}$/.test(contributorId)) {
-        return json({ success: false, code: 'INVALID_CONTRIBUTOR_ID', error: '历史贡献者 ID 无效' }, 400)
+      // 入参沿用 contributor_id 键名（前端历史调用），语义已是账号 ID
+      const accountId = String(body.account_id || body.contributor_id || '').trim()
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(accountId)) {
+        return json({ success: false, code: 'INVALID_ACCOUNT_ID', error: '账号 ID 无效' }, 400)
       }
 
-      const contributorResult = await pool.query(
-        `SELECT id, name, avatar, bio, public_bio, contact_value, public_contact,
-                tags, is_owner, created_at
-           FROM public.contributors
-          WHERE id = $1`,
-        [contributorId],
-      )
-      if (contributorResult.rowCount !== 1) {
-        return json({ success: false, code: 'CONTRIBUTOR_NOT_FOUND', error: '历史贡献者不存在' }, 404)
-      }
-      const contributor = contributorResult.rows[0]
-
-      let accountResult = await pool.query(
-        `SELECT id, status, email
+      const accountResult = await pool.query(
+        `SELECT id, status
            FROM identity.auth_user
-          WHERE contributor_legacy_id = $1
-          LIMIT 1`,
-        [contributorId],
+          WHERE id = $1`,
+        [accountId],
       )
-      let account = accountResult.rows[0]
-
-      if (!account) {
-        const sameIdResult = await pool.query(
-          `SELECT id, status, contributor_legacy_id
-             FROM identity.auth_user
-            WHERE id = $1
-            LIMIT 1`,
-          [contributorId],
-        )
-        if (sameIdResult.rowCount > 0) {
-          return json({
-            success: false,
-            code: 'LEGACY_ID_CONFLICT',
-            error: '已存在同 ID 账号但未绑定该历史贡献者，请先在账号管理中核对绑定',
-          }, 409)
-        }
-
-        const placeholderEmail = `${contributorId}@legacy.invalid`
-        const inserted = await pool.query(
-          `INSERT INTO identity.auth_user
-             (id, name, email, "emailVerified", image, bio, public_bio,
-              contact_value, public_contact, tags, is_owner, show_in_contributors,
-              contributor_legacy_id, status, "createdAt", "updatedAt", invite_sent_at)
-           VALUES ($1, $2, $3, false, $4, $5, $6, $7, $8, $9, $10, true, $11,
-                   'invited', COALESCE($12, now()), now(), now())
-           RETURNING id, status, email`,
-          [
-            contributor.id,
-            contributor.name,
-            placeholderEmail,
-            contributor.avatar || null,
-            contributor.bio || '',
-            contributor.public_bio ?? true,
-            contributor.contact_value || {},
-            contributor.public_contact ?? false,
-            contributor.tags || [],
-            contributor.is_owner || false,
-            contributor.id,
-            contributor.created_at || null,
-          ],
-        )
-        account = inserted.rows[0]
+      if (accountResult.rowCount !== 1) {
+        return json({ success: false, code: 'ACCOUNT_NOT_FOUND', error: '账号不存在' }, 404)
       }
+      const account = accountResult.rows[0]
 
       if (account.status === 'active') {
         return json({
           success: false,
           code: 'INVITE_ACCOUNT_ACTIVE',
-          error: '该贡献者已激活；如需更换密码，请使用密码重置，不要重新生成邀请',
+          error: '该账号已激活；如需更换密码，请使用密码重置，不要重新生成邀请',
         }, 409)
       }
       if (account.status === 'disabled') {
@@ -192,7 +142,6 @@ export default async request => {
       return json({
         success: true,
         data: {
-          contributorId,
           accountId: account.id,
           status: 'invited',
           inviteUrl: buildInviteUrl(invite.token),
@@ -202,12 +151,75 @@ export default async request => {
     }
 
     if (body.action === 'invite-revoke') {
-      const contributorId = String(body.contributor_id || '').trim()
-      if (!/^[A-Za-z0-9_-]{1,100}$/.test(contributorId)) {
-        return json({ success: false, code: 'INVALID_CONTRIBUTOR_ID', error: '历史贡献者 ID 无效' }, 400)
+      const accountId = String(body.account_id || body.contributor_id || '').trim()
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(accountId)) {
+        return json({ success: false, code: 'INVALID_ACCOUNT_ID', error: '账号 ID 无效' }, 400)
       }
-      const revoked = await revokeInviteByContributorId(contributorId)
+      const revoked = await revokeActiveInvitesForUser(accountId)
       return json({ success: true, data: { revoked } })
+    }
+
+    if (body.action === 'contact-emails') {
+      // 审核通知邮件用：按账号 id 批量取联系方式里的邮箱（管理员专用，不返回其它字段）
+      const ids = Array.isArray(body.ids)
+        ? body.ids
+            .filter(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id))
+            .slice(0, 200)
+        : []
+      if (!ids.length) return json({ success: true, data: { items: [] } })
+      const result = await pool.query(
+        `SELECT id,
+                COALESCE(NULLIF(contact_value->>'email', ''), NULLIF(contact_value->>'邮箱', ''), '') AS email
+           FROM identity.auth_user
+          WHERE id = ANY($1::text[])`,
+        [ids],
+      )
+      return json({ success: true, data: { items: result.rows } })
+    }
+
+    if (body.action === 'profile-update') {
+      // 投稿审核「更新我的资料」回写：只允许展示资料白名单列，不接受邮箱/昵称/状态
+      const id = String(body.id || '')
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) return json({ success: false, error: '账号 ID 无效' }, 400)
+      const contacts = validateContact(body.contact_value || {})
+      const publicContact = body.public_contact === true
+      const bio = typeof body.bio === 'string' ? body.bio.trim() : null
+      if (bio !== null && bio.length > 5000) return json({ success: false, error: '简介不能超过 5000 字' }, 400)
+      const result = await pool.query(
+        `UPDATE identity.auth_user
+            SET contact_value = $2::jsonb,
+                public_contact = $3,
+                bio = COALESCE($4, bio),
+                "updatedAt" = now()
+          WHERE id = $1
+          RETURNING id`,
+        [id, JSON.stringify(contacts), publicContact, bio],
+      )
+      if (!result.rowCount) return json({ success: false, error: '账号不存在' }, 404)
+      invalidatePublicProfiles([id])
+      return json({ success: true, data: { id } })
+    }
+
+    if (body.action === 'profile-clear') {
+      // 投稿审核「清空我的资料」：只清展示资料，不动邮箱、昵称、状态与密码
+      const id = String(body.id || '')
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) return json({ success: false, error: '账号 ID 无效' }, 400)
+      const result = await pool.query(
+        `UPDATE identity.auth_user
+            SET image = NULL,
+                avatar_backup = NULL,
+                bio = '',
+                public_bio = true,
+                contact_value = '{}'::jsonb,
+                public_contact = false,
+                "updatedAt" = now()
+          WHERE id = $1
+          RETURNING id`,
+        [id],
+      )
+      if (!result.rowCount) return json({ success: false, error: '账号不存在' }, 404)
+      invalidatePublicProfiles([id])
+      return json({ success: true, data: { id } })
     }
 
     if (body.action === 'list') {
@@ -258,6 +270,8 @@ export default async request => {
         [id, tags, show, owner, Object.prototype.hasOwnProperty.call(body, 'contributor_legacy_id'), legacyId],
       )
       if (!result.rowCount) return json({ success: false, error: '账号不存在' }, 404)
+      // tags / is_owner / show_in_contributors 影响公开目录与下拉缓存，需失效
+      invalidatePublicProfiles([id])
       return json({ success: true, data: result.rows[0] })
     }
 

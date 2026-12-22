@@ -457,7 +457,7 @@ const { data: articles, loading: articlesLoading } = useSSGData<Article[]>('home
   api.getArticles({ status: 'published', limit: 4 }),
 )
 // 多取（24）再在前端过滤：tags 恰为 ['歌曲分享'] 的纯歌曲分享账号不进歌词站贡献榜，
-// 过滤后取前 12。get_top_contributors RPC 本身零改动（隐藏规则只落展示位）。
+// 过滤后取前 12。数据来自账号目录公开 RPC（get_public_contributors），隐藏规则只落展示位。
 const { data: contributors, loading: contributorsLoading } = useSSGData<Contributor[]>('home:contributors', () =>
   api.getContributors({ limit: 24 }),
 )

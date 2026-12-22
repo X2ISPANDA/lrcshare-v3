@@ -1,4 +1,5 @@
-import { supabase } from './supabase'
+// 艺术家类型重算为纯后台操作（写 artists.types）：统一走 supabaseAdmin 登录态客户端，anon 无 UPDATE 权限
+import { supabaseAdmin as supabase } from './supabase'
 
 /**
  * 艺术家类型（types）派生重算：不由人工编辑，一律从歌曲/专辑关联计算——

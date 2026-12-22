@@ -17,7 +17,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/lib/api'
-import type { Contributor } from '@/lib/types'
+import type { ContributorOption } from '@/lib/types'
 import {
   CONTACT_TYPES,
   contactLabel,
@@ -88,9 +88,9 @@ function syncOut() {
 watch(form, syncOut, { deep: true })
 
 // ============ 贡献者远程搜索（两站同一套：全量、排除站长、防抖 200ms） ============
-const contributorOptions = ref<Contributor[]>([])
+const contributorOptions = ref<ContributorOption[]>([])
 const contributorLoading = ref(false)
-const allContributors = ref<Contributor[]>([])
+const allContributors = ref<ContributorOption[]>([])
 const currentQuery = ref('')
 const isNewContributor = ref(false)
 let contributorSearchTimer: ReturnType<typeof setTimeout> | null = null
@@ -98,7 +98,7 @@ let contributorSearchTimer: ReturnType<typeof setTimeout> | null = null
 async function loadAllContributorsOnce() {
   if (allContributors.value.length > 0) return allContributors.value
   try {
-    const list = await api.getContributors()
+    const list = await api.getContributorOptions()
     allContributors.value = (list || []).filter(c => !c.is_owner)
   } catch (e) {
     console.error('load contributors failed', e)
@@ -128,7 +128,7 @@ async function searchContributors(query: string) {
 }
 
 /** 命中已有贡献者返回对象；新昵称/未输入返回 null */
-const selected = computed<Contributor | null>(() => {
+const selected = computed<ContributorOption | null>(() => {
   if (isNewContributor.value) return null
   const name = (form.name || '').trim()
   if (!name) return null

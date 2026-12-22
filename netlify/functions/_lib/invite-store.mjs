@@ -73,21 +73,6 @@ export async function revokeActiveInvitesForUser(userId) {
   return result.rowCount
 }
 
-export async function revokeInviteByContributorId(contributorId) {
-  const result = await getAuthPool().query(
-    `UPDATE auth_invite_token i
-        SET revoked_at = now()
-       FROM auth_user u
-      WHERE u.id = i.user_id
-        AND u.contributor_legacy_id = $1
-        AND i.used_at IS NULL
-        AND i.revoked_at IS NULL
-      RETURNING i.id`,
-    [contributorId],
-  )
-  return result.rowCount
-}
-
 /** 公开邀请页检查令牌；只返回展示所需字段，不返回占位邮箱或哈希。 */
 export async function getActiveInviteByToken(rawToken) {
   const token = String(rawToken || '').trim()

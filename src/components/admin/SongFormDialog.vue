@@ -351,11 +351,11 @@ import AlbumInfoDialog from '@/components/admin/AlbumInfoDialog.vue'
 import RichTextToolbar from '@/components/admin/RichTextToolbar.vue'
 import RichContentView from '@/components/common/RichContentView.vue'
 import type { LyricVersionForm } from '@/components/common/LyricVersionsEditor.vue'
-import { GENRE_OPTIONS, TIP_ICONS, OWNER_CONTRIBUTOR_ID } from '@/lib/constants'
+import { GENRE_OPTIONS, TIP_ICONS } from '@/lib/constants'
 import { loadLyricLines, loadLyricVersionMetas, groupVersionsByContainer, parseTrackBox, fillCommonRows, rowsHaveWordTags, rowsToLrcText, parseLrcToRows, parseTtmlToRows, composeMixedLrc, saveLyricLines, resolveDefaultLinesVersionId, rebuildLyricLines, splitLrcToVersions, detectLang, detectTtmlLangs, LYRIC_LANG_OPTIONS, TRANSLIT_LANG_OPTIONS, LYRIC_KIND_LABEL, langLabel, parseTtmlForEdit, composeTtml, emptyTtmlEditModel, parseTranslitTokens, alignTranslitTokens, generateTtmlVariant, generateLrcVariant, expandRomanSyntax, prettifyTtml, stripWordTags, type LyricKind, type LyricVersion, type TtmlEditModel } from '@/lib/lyricLines'
 // 后台统一使用 supabaseAdmin 原始客户端：不受前台图片源灾备切换影响，始终读写原始外链
 import { supabaseAdmin as supabase } from '@/lib/supabase'
-import type { Artist, ArtistTag, Contributor } from '@/lib/types'
+import type { Artist, ArtistTag, ContributorOption } from '@/lib/types'
 
 /**
  * 通用歌曲表单弹窗（后台歌曲管理 / TTML Hub 新建展示 共用）。
@@ -372,7 +372,7 @@ const props = withDefaults(defineProps<{
   modelValue: boolean
   artists: Artist[]
   albums: any[]
-  contributors: Contributor[]
+  contributors: ContributorOption[]
   /** 编辑时传完整歌曲对象；新建传 { title, artists, albumName, ... } 预填 */
   initial?: Partial<any> | null
   /** 编辑模式：加载该歌歌词版本、保存走 update 链 */
@@ -407,6 +407,9 @@ const props = withDefaults(defineProps<{
   submissionInfo: null,
   reviewLoading: false,
 })
+
+/** 站长账号 id 动态解析：账号体系用 is_owner 标志，不再硬编码 ct_owner（未指定站长时为空串，由调用方校验） */
+const ownerId = computed(() => props.contributors.find(c => c.is_owner)?.id || '')
 
 const emit = defineEmits<{
   (e: 'update:modelValue', v: boolean): void
@@ -513,7 +516,7 @@ function makeContainer(id: string | null, contributorId: string, trackForms: Lyr
   const tracks = trackForms.length
     ? trackForms.map(f => makeTrack(f.lang, f.kind, f.lrc))
     : [makeTrack('zh', 'original', '')]
-  return { id, contributorId: contributorId || OWNER_CONTRIBUTOR_ID, contributorUnlock: false, hasRoman, fullLrc: '', lastFull: '', tracks }
+  return { id, contributorId: contributorId || ownerId.value, contributorUnlock: false, hasRoman, fullLrc: '', lastFull: '', tracks }
 }
 
 /** 回填「完整版 LRC」框：raw 显式传入用 raw（新建预填=lrc_text 原文），否则由各轨合成（库内加载/审核回填）；
@@ -531,7 +534,7 @@ function containerOrigLang(c: LrcContainerEntry): string {
 /** 贡献者名（版本下拉标签用；传入列表缺失时回退站长名/原始 id） */
 function contributorName(id: string | null | undefined): string {
   if (!id) return '未设置'
-  return props.contributors.find(c => c.id === id)?.name || (id === OWNER_CONTRIBUTOR_ID ? 'X2ISPANDA' : id)
+  return props.contributors.find(c => c.id === id)?.name || id
 }
 
 /** 容器轨框 → 合成版本数组（原文直解；翻译/音译 parseTrackBox 剥锚点；音译 {LSU,}/{LSJ,} 先展开对齐原文词级时间） */
@@ -569,7 +572,7 @@ const activeLrcPreview = computed(() => composeLrcTextOf(activeLrcContainer.valu
 /** 容器列表整体替换（加载/重置统一入口；回填 form.lrc_text） */
 function setLrcContainers(containers: LrcContainerEntry[]) {
   suppressDirty = true
-  lrcContainers.value = containers.length ? containers : [makeContainer(null, form.contributor_id || OWNER_CONTRIBUTOR_ID, [])]
+  lrcContainers.value = containers.length ? containers : [makeContainer(null, form.contributor_id || ownerId.value, [])]
   activeLrcContainerIdx.value = 0
   form.lrc_text = composeLrcTextOf(lrcContainers.value[0])
   nextTick(() => {
@@ -580,7 +583,7 @@ function setLrcContainers(containers: LrcContainerEntry[]) {
 
 /** 容器增删（编辑模式多版本并存；新增/审核模式仅单容器，按钮隐藏） */
 function addLrcContainer() {
-  lrcContainers.value.push(makeContainer(null, OWNER_CONTRIBUTOR_ID, []))
+  lrcContainers.value.push(makeContainer(null, ownerId.value, []))
   activeLrcContainerIdx.value = lrcContainers.value.length - 1
 }
 function removeLrcContainer(idx: number) {
@@ -588,7 +591,7 @@ function removeLrcContainer(idx: number) {
   if (!c) return
   if (c.id) ElMessage.info('库内版本将在保存时删除')
   lrcContainers.value.splice(idx, 1)
-  if (!lrcContainers.value.length) lrcContainers.value.push(makeContainer(null, OWNER_CONTRIBUTOR_ID, []))
+  if (!lrcContainers.value.length) lrcContainers.value.push(makeContainer(null, ownerId.value, []))
   activeLrcContainerIdx.value = Math.min(activeLrcContainerIdx.value, lrcContainers.value.length - 1)
 }
 
@@ -802,7 +805,7 @@ function initTtmlVersions(raw: string, opts: { id?: string | null; origin?: stri
   const plain = modelPlainText(model)
   ttmlVersions.value = [{
     id: opts.id ?? null, source, plain, origin: opts.origin || 'user',
-    contributorId: opts.contributorId || OWNER_CONTRIBUTOR_ID, contributorUnlock: false,
+    contributorId: opts.contributorId || ownerId.value, contributorUnlock: false,
     lastDerived: source.trim(), lastPlain: plain, model,
   }]
   activeTtmlIdx.value = 0
@@ -814,7 +817,7 @@ function initTtmlVersions(raw: string, opts: { id?: string | null; origin?: stri
 function addTtmlVersion() {
   const model = emptyTtmlEditModel()
   model.bodyLang = 'zh'
-  ttmlVersions.value.push({ id: null, source: '', plain: '', origin: 'user', contributorId: OWNER_CONTRIBUTOR_ID, contributorUnlock: false, lastDerived: '', lastPlain: '', model })
+  ttmlVersions.value.push({ id: null, source: '', plain: '', origin: 'user', contributorId: ownerId.value, contributorUnlock: false, lastDerived: '', lastPlain: '', model })
   activeTtmlIdx.value = ttmlVersions.value.length - 1
 }
 
@@ -1069,7 +1072,7 @@ async function loadVersions(songId: string) {
       matched.add(m.id)
       const forms = bucket ? tracksOf(bucket.versions) : []
       // 无贡献者的库内版本 = 站长自建（投稿审核入库的版本必有贡献者）
-      const contrib = m.contributor_id || OWNER_CONTRIBUTOR_ID
+      const contrib = m.contributor_id || ownerId.value
       const originals = forms.filter(f => f.kind === 'original')
       if (originals.length > 1) {
         // 自愈：历史数据把多个原文版本合进了一个容器 → 拆成多个容器（翻译/音译轨挂首个原文）
@@ -1086,7 +1089,7 @@ async function loadVersions(songId: string) {
     // 脏数据兜底：有行表但元数据缺失的桶单独成容器
     for (const b of buckets) {
       if ((b.versionId && matched.has(b.versionId)) || !b.versions.length) continue
-      containers.push(makeContainer(b.versionId, OWNER_CONTRIBUTOR_ID, tracksOf(b.versions)))
+      containers.push(makeContainer(b.versionId, ownerId.value, tracksOf(b.versions)))
       if (b.versionId) initialLrcVersionIds.add(b.versionId)
     }
     // 行表/元数据为空：保留 lrc_text 拆分预填（保存走 rebuild 兜底）
@@ -1120,7 +1123,7 @@ async function loadTtmlVersion(songId: string) {
         plain,
         origin: v.source || 'user',
         // 无贡献者的库内版本 = 站长自建（投稿审核入库的版本必有贡献者）
-        contributorId: v.contributor_id || OWNER_CONTRIBUTOR_ID,
+        contributorId: v.contributor_id || ownerId.value,
         contributorUnlock: false,
         lastDerived: source.trim(),
         lastPlain: plain,
@@ -1225,7 +1228,7 @@ async function upsertLrcContainers(songId: string, isNewSong = false) {
       if (error) throw new Error(`LRC 版本写入失败（${error.message}）`)
       c.id = vid
     }
-    await saveLyricLines(songId, versions, vid)
+    await saveLyricLines(songId, versions, vid, supabase)
   }
   if (!isNewSong) {
     const keepIds = lrcContainers.value.map(c => c.id).filter(Boolean) as string[]
@@ -1259,7 +1262,7 @@ function resetForm() {
   lyricsTab.value = 'lrc'
   // LRC 容器：lrc_text 预拆分预填单容器（编辑模式随后由行表加载覆盖；review 模式由投稿 versions 覆盖）；
   // 贡献者绑定在版本上——无投稿人默认站长 ct_owner
-  const seedContrib = form.contributor_id || OWNER_CONTRIBUTOR_ID
+  const seedContrib = form.contributor_id || ownerId.value
   const seed = makeContainer(
     null,
     seedContrib,
@@ -1526,7 +1529,7 @@ async function save() {
       lrc_text: lrcPreview.value.trim(),
       lyrics_text: form.lyrics_text || null,
       // review 单容器：轨框 → 合成版本数组（翻译/音译剥锚点、音译 {LSU,}/{LSJ,} 展开均在 buildContainerVersions 内）
-      versions: buildContainerVersions(lrcContainers.value[0] || makeContainer(null, OWNER_CONTRIBUTOR_ID, []))
+      versions: buildContainerVersions(lrcContainers.value[0] || makeContainer(null, ownerId.value, []))
         .map(v => ({ lang: v.lang, kind: v.kind, lrc: rowsToLrcText(v.rows, 'enhanced') })),
       // TTML 多版本（审核可编辑：语言标注/简繁变体一气呵成；空数组=审核员清空了全部 TTML）
       ttml_versions: ttmlVersions.value
@@ -1543,6 +1546,12 @@ async function save() {
       is_hidden: !!form.is_hidden,
       unlock_code: form.unlock_code.trim(),
     })
+    return
+  }
+  // 归属兜底校验：动态站长未指定且表单未选贡献者时，禁止把 contributor_id 写成空值
+  const effectiveContributorId = lrcContainers.value[0]?.contributorId || form.contributor_id || ''
+  if (!props.hideContributor && !effectiveContributorId) {
+    ElMessage.warning('尚未指定站长账号，且未选择版本贡献者：请先在「账号 / 作者」中指定站长，或在歌词版本里选择贡献者')
     return
   }
   saving.value = true
@@ -1588,7 +1597,7 @@ async function save() {
       const id = props.editSongId!
       await adminApi.update('songs', id, payload)
       // 歌词行表：版本管理脏 → 上面已写行表；否则整体 lrc_text 改动后重拆（触发器仅 INSERT，不会自动重拆 UPDATE）
-      if (!versionsDirty.value) await rebuildLyricLines(id)
+      if (!versionsDirty.value) await rebuildLyricLines(id, supabase)
       // TTML 多版本：逐条 UPDATE/INSERT；被清空/删除的 → DELETE
       await upsertTtmlVersions(id)
       await syncSongSecrets(id, form.unlock_code.trim())
@@ -1613,16 +1622,28 @@ async function save() {
       payload.id = crypto.randomUUID()
       payload.status = 'published'
       await adminApi.insert('songs', payload)
-      // LRC 容器落盘：首容器复用触发器按 lrc_text 建的默认版本（精确行表/音译判定），其余容器新增版本
-      await upsertLrcContainers(payload.id as string, true)
-      // TTML 多版本：新增模式只有 INSERT
-      await upsertTtmlVersions(payload.id as string)
-      await syncSongSecrets(payload.id as string, form.unlock_code.trim())
-      await syncSongContributors(payload.id as string, {
-        singer: artistIds, lyricist: lyricistIds, composer: composerIds, arranger: arrangerIds,
-      })
-      // 新增只补类型不减（与发布链一致），走重算同样正确
-      await recomputeArtistTypes([...artistIds, ...lyricistIds, ...composerIds, ...arrangerIds, ...albumArtistIds])
+      // 失败补偿：歌曲已插入但后续任一步失败时，回收新歌（版本/行表/密钥/贡献关系随级联删除），
+      // 避免留下空歌词半成品歌；回滚本身失败则把残留 id 明确暴露给管理员手动处理
+      try {
+        // LRC 容器落盘：首容器复用触发器按 lrc_text 建的默认版本（精确行表/音译判定），其余容器新增版本
+        await upsertLrcContainers(payload.id as string, true)
+        // TTML 多版本：新增模式只有 INSERT
+        await upsertTtmlVersions(payload.id as string)
+        await syncSongSecrets(payload.id as string, form.unlock_code.trim())
+        await syncSongContributors(payload.id as string, {
+          singer: artistIds, lyricist: lyricistIds, composer: composerIds, arranger: arrangerIds,
+        })
+        // 新增只补类型不减（与发布链一致），走重算同样正确
+        await recomputeArtistTypes([...artistIds, ...lyricistIds, ...composerIds, ...arrangerIds, ...albumArtistIds])
+      } catch (stepErr: any) {
+        const reason = stepErr?.message || String(stepErr)
+        try {
+          await adminApi.remove('songs', payload.id as string)
+        } catch {
+          throw new Error(`${reason}；自动回滚失败，残留歌曲 id=${payload.id}，请在歌曲列表手动删除`)
+        }
+        throw new Error(`${reason}；已回滚新歌曲`)
+      }
       ElMessage.success('新增歌曲成功')
       emit('saved', { id: payload.id, ...payload })
     }

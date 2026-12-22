@@ -65,7 +65,7 @@ const TARGETS = [
   { table: 'artists',      src: 'avatar',    backup: 'avatar_backup' },
   { table: 'artists',      src: 'bg_image',  backup: 'bg_image_backup' },
   { table: 'songs',        src: 'cover',     backup: 'cover_backup' },
-  { table: 'contributors', src: 'avatar',    backup: 'avatar_backup' },
+  // contributors 表已归档改名，账号头像（identity.auth_user.image/avatar_backup）不属 public 灾备范围
   { table: 'articles',     src: 'cover',     backup: 'cover_backup' },
   { table: 'friends',      src: 'avatar',    backup: 'avatar_backup' },
   { table: 'music_shares', src: 'cover_url', backup: 'cover_url_backup' },

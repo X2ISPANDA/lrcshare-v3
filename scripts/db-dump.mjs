@@ -34,9 +34,10 @@ if (fs.existsSync(backupEnv)) {
 
 // ── 外键依赖顺序（Phase）：restore 时必须按这个顺序 INSERT ──
 // Phase 1 — 根表，无外键依赖
+// 注：public.contributors 已于 sql/42 归档改名（账号体系取代），不再导出；
+//     账号数据在 identity schema，不属本 public 热备范围（另见 identity 灾备通道）。
 const PHASE_1 = [
   'settings',
-  'contributors',
   'artists',
   'albums',
   'sponsors',
@@ -46,24 +47,24 @@ const PHASE_1 = [
 ]
 // Phase 2 — 依赖根表
 const PHASE_2 = [
-  'album_contributors',   // album_id→albums.id, contributor_id→contributors.id
-  'songs',                 // album_id→albums.id, contributor_id→contributors.id
+  'album_contributors',   // album_id→albums.id（contributor_id 指向 identity.auth_user，跨 schema 无 FK）
+  'songs',                 // album_id→albums.id（contributor_id 指向 identity.auth_user，跨 schema 无 FK）
   'song_secrets',          // song_id→songs.id
 ]
 // Phase 3 — 依赖 songs
 const PHASE_3 = [
   'song_contributors',     // song_id→songs.id, artist_id→artists.id
-  'lyric_versions',        // song_id→songs.id, contributor_id→contributors.id
+  'lyric_versions',        // song_id→songs.id（contributor_id 指向 identity.auth_user，跨 schema 无 FK）
   'song_lyric_doubts',     // song_id→songs.id
 ]
 // Phase 4 — 依赖 lyric_versions
 const PHASE_4 = [
   'song_lyric_lines',      // lyric_version_id→lyric_versions.id
 ]
-// Phase 5 — 独立业务表（contributor_id 是外键但 ON DELETE SET NULL，不强依赖）
+// Phase 5 — 独立业务表（contributor_id 指向 identity.auth_user，跨 schema 无 FK，不强依赖）
 const PHASE_5 = [
-  'submissions',           // contributor_id→contributors.id
-  'music_shares',          // contributor_id→contributors.id
+  'submissions',           // contributor_id 指向 identity.auth_user（无 FK）
+  'music_shares',          // contributor_id 指向 identity.auth_user（无 FK）
   'friends',               // category_id→friend_categories.id
 ]
 

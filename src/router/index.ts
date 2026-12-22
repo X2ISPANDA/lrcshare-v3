@@ -80,7 +80,6 @@ export default <RouteRecordRaw[]>[
       { path: 'albums', name: 'admin-albums', component: () => import('@/views/admin/AlbumsView.vue') },
       { path: 'sponsors', name: 'admin-sponsors', component: () => import('@/views/admin/SponsorsView.vue') },
       { path: 'articles', name: 'admin-articles', component: () => import('@/views/admin/ArticlesView.vue') },
-      { path: 'contributors', name: 'admin-contributors', component: () => import('@/views/admin/ContributorsView.vue') },
       { path: 'comments', name: 'admin-comments', component: () => import('@/views/admin/CommentsView.vue') },
       { path: 'accounts', name: 'admin-accounts', component: () => import('@/views/admin/AccountsView.vue') },
       { path: 'friends', name: 'admin-friends', component: () => import('@/views/admin/FriendsView.vue') },
@@ -100,8 +99,8 @@ export default <RouteRecordRaw[]>[
 export function setupAdminGuard(router: Router) {
   router.beforeEach(async to => {
     if (to.path.startsWith('/admin') && to.name !== 'admin-login') {
-      const { supabase } = await import('@/lib/supabase')
-      const { data } = await supabase.auth.getSession()
+      const { supabaseAdmin } = await import('@/lib/supabase')
+      const { data } = await supabaseAdmin.auth.getSession()
       if (!data.session) return { name: 'admin-login', query: { redirect: to.fullPath } }
       return true
     }

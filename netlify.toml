@@ -14,6 +14,14 @@
   directory = "netlify/functions"
   node_bundler = "esbuild"
 
+# 本地 v4 联调（netlify dev）：显式指定 Vite dev 命令，避免 VitePress/Vite 双框架误判。
+# 仅影响本地 `netlify dev`，不改变任何线上构建/部署。云函数环境变量经进程注入（v4 Supabase）。
+[dev]
+  framework = "#custom"
+  command = "npx vite --mode v4"
+  targetPort = 17321
+  port = 8888
+
 # v4 独立站点以 feature/user-auth-submissions 为生产分支：
 # 只有该分支构建完整 Vue SSG 并发布 dist；main 仍使用上方“仅函数站点”配置。
 # VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY / VITE_MAIL_BASE 等在 v4 Site 后台配置。

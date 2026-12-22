@@ -232,7 +232,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { supabaseAdmin } from '@/lib/supabase'
+import { adminApi } from '@/lib/adminApi'
 import AdminTable from '@/components/admin/AdminTable.vue'
 
 interface AdminAccount {
@@ -284,17 +284,7 @@ const inviteUrl = ref('')
 const inviteExpires = ref('')
 
 async function request(body: Record<string, unknown>) {
-  const { data: { session } } = await supabaseAdmin.auth.getSession()
-  if (!session?.access_token) throw new Error('管理员登录已失效')
-  const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
-  const response = await fetch(`${base}/api/admin/accounts`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-    body: JSON.stringify(body),
-  })
-  const result = await response.json().catch(() => ({}))
-  if (!response.ok || !result.success) throw new Error(result.error || '账号管理请求失败')
-  return result.data
+  return adminApi.callAdminAccounts(body)
 }
 
 async function load() {
@@ -358,7 +348,7 @@ async function createInvite(row: LegacyContributor) {
 
   generatingId.value = row.id
   try {
-    const data = await request({ action: 'invite-create', contributor_id: row.id })
+    const data = await request({ action: 'invite-create', account_id: row.account_id || row.id })
     inviteUrl.value = data.inviteUrl
     inviteExpires.value = data.expiresAt
     inviteDialog.value = true
@@ -383,7 +373,7 @@ async function revokeInvite(row: LegacyContributor) {
 
   revokingId.value = row.id
   try {
-    await request({ action: 'invite-revoke', contributor_id: row.id })
+    await request({ action: 'invite-revoke', account_id: row.account_id || row.id })
     ElMessage.success('邀请已作废')
     await loadLegacy()
   } catch (e) {

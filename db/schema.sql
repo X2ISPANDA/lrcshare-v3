@@ -1,6 +1,6 @@
 -- =========================================================
 -- LrcShare public schema export
--- Generated at: 2026-10-27 12:59:12.103514+00
+-- Generated at: 2026-12-22 08:14:52.037137+00
 -- =========================================================
 
 SET check_function_bodies = false;
@@ -18,13 +18,10 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS vector;
 
 -- Sequences
-CREATE SEQUENCE album_contributors_id_seq;
-CREATE SEQUENCE song_contributors_id_seq;
-CREATE SEQUENCE song_lyric_doubts_id_seq;
 
 -- Tables
 CREATE TABLE album_contributors (
-  id bigint NOT NULL,
+  id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
   album_id text NOT NULL,
   artist_id text NOT NULL,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -52,6 +49,7 @@ CREATE TABLE api_keys (
   note text,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
   updated_at timestamp with time zone DEFAULT now() NOT NULL,
+  key_plain text,
   PRIMARY KEY (id)
 );
 
@@ -88,6 +86,15 @@ CREATE TABLE artists (
   initial text,
   avatar_backup text,
   bg_image_backup text,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE banned_ips (
+  id uuid DEFAULT gen_random_uuid() NOT NULL,
+  ip text NOT NULL,
+  reason text,
+  expires_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
   PRIMARY KEY (id)
 );
 
@@ -205,7 +212,7 @@ CREATE TABLE settings (
 );
 
 CREATE TABLE song_contributors (
-  id bigint NOT NULL,
+  id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
   song_id text NOT NULL,
   artist_id text NOT NULL,
   role text NOT NULL,
@@ -214,7 +221,7 @@ CREATE TABLE song_contributors (
 );
 
 CREATE TABLE song_lyric_doubts (
-  id bigint NOT NULL,
+  id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
   song_id text NOT NULL,
   line_no integer,
   raw_text text NOT NULL,
@@ -306,6 +313,7 @@ CREATE TABLE submissions (
   PRIMARY KEY (id)
 );
 
+
 -- Constraints (FK / Unique / Check)
 ALTER TABLE album_contributors ADD CONSTRAINT album_contributors_album_id_fkey FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE CASCADE;
 ALTER TABLE album_contributors ADD CONSTRAINT album_contributors_artist_id_fkey FOREIGN KEY (artist_id) REFERENCES artists(id) ON DELETE RESTRICT;
@@ -315,6 +323,8 @@ ALTER TABLE api_keys ADD CONSTRAINT api_keys_key_prefix_len_chk CHECK ((char_len
 ALTER TABLE api_keys ADD CONSTRAINT api_keys_status_check CHECK ((status = ANY (ARRAY['active'::text, 'banned'::text])));
 ALTER TABLE articles ADD CONSTRAINT articles_status_chk CHECK ((status = ANY (ARRAY['published'::text, 'draft'::text])));
 ALTER TABLE articles ADD CONSTRAINT articles_slug_key UNIQUE (slug);
+ALTER TABLE banned_ips ADD CONSTRAINT banned_ips_ip_len_chk CHECK (((char_length(ip) >= 3) AND (char_length(ip) <= 64)));
+ALTER TABLE banned_ips ADD CONSTRAINT banned_ips_ip_key UNIQUE (ip);
 ALTER TABLE friend_categories ADD CONSTRAINT friend_categories_name_key UNIQUE (name);
 ALTER TABLE friends ADD CONSTRAINT friends_extra_links_chk CHECK (((extra_links IS NULL) OR (jsonb_typeof(extra_links) = 'array'::text)));
 ALTER TABLE friends ADD CONSTRAINT friends_category_id_fkey FOREIGN KEY (category_id) REFERENCES friend_categories(id) ON DELETE SET NULL;
@@ -409,6 +419,7 @@ COMMENT ON COLUMN albums.created_at IS '创建时间';
 COMMENT ON COLUMN albums.initial IS '人工覆盖的拼音首字母（A-Z 或 #），空则前端自动计算';
 COMMENT ON COLUMN albums.description IS '专辑介绍（Markdown/HTML 富文本，前台专辑页展示）';
 COMMENT ON COLUMN albums.cover_backup IS '封面阿里云 OSS 备份地址（灾备用；image_source=aliyun 时前台改走此列，空值回退 cover）';
+COMMENT ON COLUMN api_keys.key_plain IS 'API Key 明文（仅后台管理员可见；历史 key 明文已丢失为 NULL）';
 COMMENT ON COLUMN articles.id IS '文章ID，如 art001';
 COMMENT ON COLUMN articles.title IS '文章标题';
 COMMENT ON COLUMN articles.slug IS 'URL友好标识（唯一）';
@@ -509,95 +520,6 @@ COMMENT ON COLUMN submissions.submitter_bio IS '投稿者简介（新建/更新�
 COMMENT ON COLUMN submissions.batch_id IS '批次 ID（UUID）：同一次批量投稿共用；单曲投稿为 NULL';
 COMMENT ON COLUMN submissions.batch_size IS '批次内投稿总数（冗余存于批内每行）';
 COMMENT ON COLUMN submissions.published_refs IS '发布产物：{song_id, album_id, artist_ids[], contributor_id}——发布链新建的实体 ID，删除已通过投稿时按引用检查级联回收';
-
--- Row Level Security
-ALTER TABLE album_contributors ENABLE ROW LEVEL SECURITY;
-ALTER TABLE albums ENABLE ROW LEVEL SECURITY;
-ALTER TABLE api_keys ENABLE ROW LEVEL SECURITY;
-ALTER TABLE articles ENABLE ROW LEVEL SECURITY;
-ALTER TABLE artists ENABLE ROW LEVEL SECURITY;
-ALTER TABLE contributors ENABLE ROW LEVEL SECURITY;
-ALTER TABLE friend_categories ENABLE ROW LEVEL SECURITY;
-ALTER TABLE friends ENABLE ROW LEVEL SECURITY;
-ALTER TABLE lyric_versions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE mail_logs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE music_shares ENABLE ROW LEVEL SECURITY;
-ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
-ALTER TABLE song_contributors ENABLE ROW LEVEL SECURITY;
-ALTER TABLE song_lyric_doubts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE song_lyric_lines ENABLE ROW LEVEL SECURITY;
-ALTER TABLE song_secrets ENABLE ROW LEVEL SECURITY;
-ALTER TABLE songs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sponsors ENABLE ROW LEVEL SECURITY;
-ALTER TABLE submissions ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "专辑贡献：所有人可读" ON public.album_contributors AS PERMISSIVE FOR SELECT TO public USING (true);
-CREATE POLICY "专辑贡献：管理员可删" ON public.album_contributors AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "专辑贡献：管理员可增" ON public.album_contributors AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "专辑贡献：管理员可改" ON public.album_contributors AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "专辑：所有人可读" ON public.albums AS PERMISSIVE FOR SELECT TO public USING (true);
-CREATE POLICY "专辑：管理员可写入" ON public.albums AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "专辑：管理员可删除" ON public.albums AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "专辑：管理员可更新" ON public.albums AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY api_keys_delete ON public.api_keys AS PERMISSIVE FOR DELETE TO authenticated USING (true);
-CREATE POLICY api_keys_insert ON public.api_keys AS PERMISSIVE FOR INSERT TO authenticated WITH CHECK (true);
-CREATE POLICY api_keys_select ON public.api_keys AS PERMISSIVE FOR SELECT TO authenticated USING (true);
-CREATE POLICY api_keys_update ON public.api_keys AS PERMISSIVE FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
-CREATE POLICY "文章：所有人可读已发布" ON public.articles AS PERMISSIVE FOR SELECT TO public USING ((status = 'published'::text));
-CREATE POLICY "文章：管理员可写入" ON public.articles AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "文章：管理员可删除" ON public.articles AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "文章：管理员可更新" ON public.articles AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "文章：管理员可读全部" ON public.articles AS PERMISSIVE FOR SELECT TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "艺术家：所有人可读" ON public.artists AS PERMISSIVE FOR SELECT TO public USING (true);
-CREATE POLICY "艺术家：管理员可写入" ON public.artists AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "艺术家：管理员可删除" ON public.artists AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "艺术家：管理员可更新" ON public.artists AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "贡献者：所有人可读" ON public.contributors AS PERMISSIVE FOR SELECT TO public USING (true);
-CREATE POLICY "贡献者：管理员可写入" ON public.contributors AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "贡献者：管理员可删除" ON public.contributors AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "贡献者：管理员可更新" ON public.contributors AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "友链分类：所有人可读" ON public.friend_categories AS PERMISSIVE FOR SELECT TO public USING (true);
-CREATE POLICY "友链分类：管理员可写入" ON public.friend_categories AS PERMISSIVE FOR ALL TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "友链：所有人可读" ON public.friends AS PERMISSIVE FOR SELECT TO public USING (true);
-CREATE POLICY "友链：管理员可写入" ON public.friends AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "友链：管理员可删除" ON public.friends AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "友链：管理员可更新" ON public.friends AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "歌词版本：公开可读已发布" ON public.lyric_versions AS PERMISSIVE FOR SELECT TO anon USING ((status = 'published'::text));
-CREATE POLICY "歌词版本：管理员全权" ON public.lyric_versions AS PERMISSIVE FOR ALL TO authenticated USING (true) WITH CHECK (true);
-CREATE POLICY mail_logs_authenticated_select ON public.mail_logs AS PERMISSIVE FOR SELECT TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY mail_logs_service_role_all ON public.mail_logs AS PERMISSIVE FOR ALL TO public USING ((auth.role() = 'service_role'::text)) WITH CHECK ((auth.role() = 'service_role'::text));
-CREATE POLICY music_shares_anon_insert ON public.music_shares AS PERMISSIVE FOR INSERT TO anon WITH CHECK ((status = 'pending'::text));
-CREATE POLICY music_shares_anon_select ON public.music_shares AS PERMISSIVE FOR SELECT TO anon USING ((status = 'approved'::text));
-CREATE POLICY music_shares_authenticated_all ON public.music_shares AS PERMISSIVE FOR ALL TO authenticated USING (true) WITH CHECK (true);
-CREATE POLICY music_shares_service_role_all ON public.music_shares AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
-CREATE POLICY settings_anon_read_image_source ON public.settings AS PERMISSIVE FOR SELECT TO anon USING ((key = 'image_source'::text));
-CREATE POLICY "设置：所有人可读公开项" ON public.settings AS PERMISSIVE FOR SELECT TO public USING ((key = ANY (ARRAY['site_name'::text, 'admin_email'::text])));
-CREATE POLICY "设置：管理员可写入" ON public.settings AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "设置：管理员可更新" ON public.settings AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "设置：管理员可读全部" ON public.settings AS PERMISSIVE FOR SELECT TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "歌曲贡献：所有人可读" ON public.song_contributors AS PERMISSIVE FOR SELECT TO public USING (true);
-CREATE POLICY "歌曲贡献：管理员可删" ON public.song_contributors AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "歌曲贡献：管理员可增" ON public.song_contributors AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "歌曲贡献：管理员可改" ON public.song_contributors AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "存疑：管理员全权" ON public.song_lyric_doubts AS PERMISSIVE FOR ALL TO authenticated USING (true) WITH CHECK (true);
-CREATE POLICY "歌词行：公开可读" ON public.song_lyric_lines AS PERMISSIVE FOR SELECT TO anon USING (true);
-CREATE POLICY "歌词行：管理员全权" ON public.song_lyric_lines AS PERMISSIVE FOR ALL TO authenticated USING (true) WITH CHECK (true);
-CREATE POLICY "口令：管理员可删" ON public.song_secrets AS PERMISSIVE FOR DELETE TO authenticated USING (true);
-CREATE POLICY "口令：管理员可增" ON public.song_secrets AS PERMISSIVE FOR INSERT TO authenticated WITH CHECK (true);
-CREATE POLICY "口令：管理员可改" ON public.song_secrets AS PERMISSIVE FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
-CREATE POLICY "口令：管理员可读" ON public.song_secrets AS PERMISSIVE FOR SELECT TO authenticated USING (true);
-CREATE POLICY "歌曲：所有人可读已发布" ON public.songs AS PERMISSIVE FOR SELECT TO public USING ((status = 'published'::text));
-CREATE POLICY "歌曲：管理员可写入" ON public.songs AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "歌曲：管理员可删除" ON public.songs AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "歌曲：管理员可更新删除" ON public.songs AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "歌曲：管理员可读全部" ON public.songs AS PERMISSIVE FOR SELECT TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "赞助：所有人可读" ON public.sponsors AS PERMISSIVE FOR SELECT TO public USING (true);
-CREATE POLICY "赞助：管理员可写入" ON public.sponsors AS PERMISSIVE FOR INSERT TO public WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "赞助：管理员可删除" ON public.sponsors AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "赞助：管理员可更新" ON public.sponsors AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "投稿：任何人可提交" ON public.submissions AS PERMISSIVE FOR INSERT TO public WITH CHECK (true);
-CREATE POLICY "投稿：管理员可删除" ON public.submissions AS PERMISSIVE FOR DELETE TO public USING ((auth.role() = 'authenticated'::text));
-CREATE POLICY "投稿：管理员可更新" ON public.submissions AS PERMISSIVE FOR UPDATE TO public USING ((auth.role() = 'authenticated'::text)) WITH CHECK ((auth.role() = 'authenticated'::text));
-CREATE POLICY "投稿：管理员可查看所有" ON public.submissions AS PERMISSIVE FOR SELECT TO public USING ((auth.role() = 'authenticated'::text));
 
 -- Functions
 CREATE OR REPLACE FUNCTION public.admin_merge_contributors(p_source text, p_target text, p_profile jsonb)
@@ -959,6 +881,18 @@ AS $function$
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.get_banned_ips()
+ RETURNS text[]
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT COALESCE(array_agg(ip), ARRAY[]::text[])
+  FROM public.banned_ips
+  WHERE expires_at IS NULL OR expires_at > now();
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.get_top_artists(limit_count integer DEFAULT 6)
  RETURNS TABLE(id text, name text, sort integer, avatar text, avatar_backup text, types text[], disambiguation text, is_show boolean, aliases text[], song_count integer)
  LANGUAGE sql
@@ -997,7 +931,8 @@ AS $function$
     group by contributor_id
   )
   select
-    c.id, c.name, c.avatar, c.avatar_backup, c.bio, c.public_bio, c.contact_value,
+    c.id, c.name, c.avatar, c.avatar_backup, c.bio, c.public_bio,
+    case when c.public_contact then c.contact_value::text else null end,
     c.public_contact, c.is_owner, c.created_at, c.sort, c.tags,
     coalesce(cc.cnt, 0) as song_count
   from contributors c
@@ -1008,6 +943,16 @@ AS $function$
     coalesce(cc.cnt, 0) desc,
     c.created_at asc
   limit limit_count
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.is_admin()
+ RETURNS boolean
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  SELECT COALESCE(auth.jwt() -> 'app_metadata' ->> 'role', '') = 'admin';
 $function$
 ;
 
@@ -2144,6 +2089,100 @@ begin
 end;
 $function$
 ;
+
+-- Row Level Security
+ALTER TABLE album_contributors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE albums ENABLE ROW LEVEL SECURITY;
+ALTER TABLE api_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE articles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE artists ENABLE ROW LEVEL SECURITY;
+ALTER TABLE banned_ips ENABLE ROW LEVEL SECURITY;
+ALTER TABLE contributors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE friend_categories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE friends ENABLE ROW LEVEL SECURITY;
+ALTER TABLE lyric_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mail_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE music_shares ENABLE ROW LEVEL SECURITY;
+ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE song_contributors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE song_lyric_doubts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE song_lyric_lines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE song_secrets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE songs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sponsors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE submissions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "专辑贡献：所有人可读" ON public.album_contributors AS PERMISSIVE FOR SELECT TO public USING (true);
+CREATE POLICY "专辑贡献：管理员可删" ON public.album_contributors AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "专辑贡献：管理员可增" ON public.album_contributors AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "专辑贡献：管理员可改" ON public.album_contributors AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "专辑：所有人可读" ON public.albums AS PERMISSIVE FOR SELECT TO public USING (true);
+CREATE POLICY "专辑：管理员可写入" ON public.albums AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "专辑：管理员可删除" ON public.albums AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "专辑：管理员可更新" ON public.albums AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY api_keys_delete ON public.api_keys AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY api_keys_insert ON public.api_keys AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY api_keys_select ON public.api_keys AS PERMISSIVE FOR SELECT TO public USING (is_admin());
+CREATE POLICY api_keys_update ON public.api_keys AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "文章：所有人可读已发布" ON public.articles AS PERMISSIVE FOR SELECT TO public USING ((status = 'published'::text));
+CREATE POLICY "文章：管理员可写入" ON public.articles AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "文章：管理员可删除" ON public.articles AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "文章：管理员可更新" ON public.articles AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "文章：管理员可读全部" ON public.articles AS PERMISSIVE FOR SELECT TO public USING (is_admin());
+CREATE POLICY "艺术家：所有人可读" ON public.artists AS PERMISSIVE FOR SELECT TO public USING (true);
+CREATE POLICY "艺术家：管理员可写入" ON public.artists AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "艺术家：管理员可删除" ON public.artists AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "艺术家：管理员可更新" ON public.artists AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY banned_ips_delete ON public.banned_ips AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY banned_ips_insert ON public.banned_ips AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY banned_ips_select ON public.banned_ips AS PERMISSIVE FOR SELECT TO public USING (is_admin());
+CREATE POLICY banned_ips_update ON public.banned_ips AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "贡献者：所有人可读" ON public.contributors AS PERMISSIVE FOR SELECT TO public USING (true);
+CREATE POLICY "贡献者：管理员可写入" ON public.contributors AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "贡献者：管理员可删除" ON public.contributors AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "贡献者：管理员可更新" ON public.contributors AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "友链分类：所有人可读" ON public.friend_categories AS PERMISSIVE FOR SELECT TO public USING (true);
+CREATE POLICY "友链分类：管理员可写入" ON public.friend_categories AS PERMISSIVE FOR ALL TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "友链：所有人可读" ON public.friends AS PERMISSIVE FOR SELECT TO public USING (true);
+CREATE POLICY "友链：管理员可写入" ON public.friends AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "友链：管理员可删除" ON public.friends AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "友链：管理员可更新" ON public.friends AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "歌词版本：公开可读已发布" ON public.lyric_versions AS PERMISSIVE FOR SELECT TO anon USING ((status = 'published'::text));
+CREATE POLICY "歌词版本：管理员全权" ON public.lyric_versions AS PERMISSIVE FOR ALL TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY mail_logs_authenticated_select ON public.mail_logs AS PERMISSIVE FOR SELECT TO public USING (is_admin());
+CREATE POLICY mail_logs_service_role_all ON public.mail_logs AS PERMISSIVE FOR ALL TO public USING ((auth.role() = 'service_role'::text)) WITH CHECK ((auth.role() = 'service_role'::text));
+CREATE POLICY music_shares_anon_insert ON public.music_shares AS PERMISSIVE FOR INSERT TO anon WITH CHECK ((status = 'pending'::text));
+CREATE POLICY music_shares_anon_select ON public.music_shares AS PERMISSIVE FOR SELECT TO anon USING ((status = 'approved'::text));
+CREATE POLICY music_shares_authenticated_all ON public.music_shares AS PERMISSIVE FOR ALL TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY music_shares_service_role_all ON public.music_shares AS PERMISSIVE FOR ALL TO service_role USING (true) WITH CHECK (true);
+CREATE POLICY settings_anon_read_image_source ON public.settings AS PERMISSIVE FOR SELECT TO anon USING ((key = 'image_source'::text));
+CREATE POLICY "设置：所有人可读公开项" ON public.settings AS PERMISSIVE FOR SELECT TO public USING ((key = ANY (ARRAY['site_name'::text, 'admin_email'::text])));
+CREATE POLICY "设置：管理员可写入" ON public.settings AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "设置：管理员可更新" ON public.settings AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "设置：管理员可读全部" ON public.settings AS PERMISSIVE FOR SELECT TO public USING (is_admin());
+CREATE POLICY "歌曲贡献：所有人可读" ON public.song_contributors AS PERMISSIVE FOR SELECT TO public USING (true);
+CREATE POLICY "歌曲贡献：管理员可删" ON public.song_contributors AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "歌曲贡献：管理员可增" ON public.song_contributors AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "歌曲贡献：管理员可改" ON public.song_contributors AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "存疑：管理员全权" ON public.song_lyric_doubts AS PERMISSIVE FOR ALL TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "歌词行：公开可读" ON public.song_lyric_lines AS PERMISSIVE FOR SELECT TO anon USING (true);
+CREATE POLICY "歌词行：管理员全权" ON public.song_lyric_lines AS PERMISSIVE FOR ALL TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "口令：管理员可删" ON public.song_secrets AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "口令：管理员可增" ON public.song_secrets AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "口令：管理员可改" ON public.song_secrets AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "口令：管理员可读" ON public.song_secrets AS PERMISSIVE FOR SELECT TO public USING (is_admin());
+CREATE POLICY "歌曲：所有人可读已发布" ON public.songs AS PERMISSIVE FOR SELECT TO public USING ((status = 'published'::text));
+CREATE POLICY "歌曲：管理员可写入" ON public.songs AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "歌曲：管理员可删除" ON public.songs AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "歌曲：管理员可更新删除" ON public.songs AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "歌曲：管理员可读全部" ON public.songs AS PERMISSIVE FOR SELECT TO public USING (is_admin());
+CREATE POLICY "赞助：所有人可读" ON public.sponsors AS PERMISSIVE FOR SELECT TO public USING (true);
+CREATE POLICY "赞助：管理员可写入" ON public.sponsors AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "赞助：管理员可删除" ON public.sponsors AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "赞助：管理员可更新" ON public.sponsors AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "投稿：任何人可提交" ON public.submissions AS PERMISSIVE FOR INSERT TO public WITH CHECK ((status = 'pending'::text));
+CREATE POLICY "投稿：管理员可删除" ON public.submissions AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "投稿：管理员可更新" ON public.submissions AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "投稿：管理员可查看所有" ON public.submissions AS PERMISSIVE FOR SELECT TO public USING (is_admin());
 
 -- Triggers
 CREATE TRIGGER trg_sst_album_contribs AFTER INSERT OR DELETE OR UPDATE OF album_id, artist_id ON public.album_contributors FOR EACH ROW EXECUTE FUNCTION trg_song_search_text();

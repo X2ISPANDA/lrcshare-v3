@@ -7,7 +7,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { api } from '@/lib/api'
-import type { Contributor } from '@/lib/types'
+import type { ContributorOption } from '@/lib/types'
 
 /**
  * Twikoo 评论（仅客户端初始化，SSG 渲染空容器）
@@ -24,7 +24,7 @@ const TWIKOO_CDN = 'https://cdn.jsdelivr.net/npm/twikoo@1.7.9/dist/twikoo.all.mi
 const containerRef = ref<HTMLElement>()
 let observer: MutationObserver | null = null
 let lazyObserver: IntersectionObserver | null = null
-let contributors: Contributor[] = []
+let contributors: ContributorOption[] = []
 
 declare global {
   interface Window {
@@ -73,7 +73,7 @@ function loadTwikooScript(): Promise<void> {
 /** 加载 Twikoo 脚本并初始化评论区（含贡献者徽章逻辑） */
 async function initTwikoo() {
   try {
-    await Promise.all([loadTwikooScript(), api.getContributors().then(list => (contributors = list || []))])
+    await Promise.all([loadTwikooScript(), api.getContributorOptions().then(list => (contributors = list || []))])
   } catch (e) {
     console.warn('[Twikoo] 初始化失败：', e)
     return

@@ -29,9 +29,21 @@ async function collectDynamicRoutes(env: Record<string, string>): Promise<string
       supabase.from('songs').select('id').eq('status', 'published'),
       supabase.from('artists').select('id').eq('is_show', true),
       supabase.from('albums').select('id'),
-      supabase.from('contributors').select('id'),
+      // 贡献者路径改为账号目录公开 RPC（账号表在 identity schema，构建端不能直查）
+      supabase.rpc('get_public_contributors', { limit_count: null }).select('id'),
       supabase.from('articles').select('slug').eq('status', 'published'),
     ])
+    // 显式暴露每类取数错误：supabase 失败只回 { data: null, error } 不抛错，
+    // 静默 data=null 会让该类预渲染页整批消失且无任何告警（构建仍退出 0）
+    const sources = { songs, artists, albums, contributors, articles }
+    const failed = Object.entries(sources).filter(([, r]) => r.error)
+    for (const [name, r] of failed) {
+      console.error(`[SSG] ${name} 取数失败，该类预渲染页将缺失：`, r.error?.message || r.error)
+    }
+    // 验收构建用严格模式：任一源失败即终止，避免「退出 0 但页面缺失」
+    if ((process.env.SSG_STRICT === 'true' || env.SSG_STRICT === 'true') && failed.length) {
+      throw new Error(`[SSG] 严格模式：${failed.map(([n]) => n).join('/')} 取数失败`)
+    }
     ;(songs.data || []).forEach(s => paths.push(`/song/${s.id}`))
     ;(artists.data || []).forEach(a => paths.push(`/artist/${a.id}`))
     ;(albums.data || []).forEach(a => paths.push(`/album/${a.id}`))
@@ -41,6 +53,8 @@ async function collectDynamicRoutes(env: Record<string, string>): Promise<string
       `[SSG] 动态页面：${songs.data?.length || 0} 歌曲 / ${artists.data?.length || 0} 艺术家 / ${albums.data?.length || 0} 专辑 / ${contributors.data?.length || 0} 贡献者 / ${articles.data?.length || 0} 文章`,
     )
   } catch (e) {
+    // 严格模式必须硬失败：这里兜底降级会吞掉上面的取数错误，导致「退出 0 但页面缺失」
+    if (process.env.SSG_STRICT === 'true' || env.SSG_STRICT === 'true') throw e
     console.warn('[SSG] 数据库不可达，仅预渲染静态页面：', e)
   }
   return paths

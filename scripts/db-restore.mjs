@@ -38,7 +38,7 @@ if (fs.existsSync(v4Env)) {
 
 // ── Phase 顺序（跟 dump 里一致，restore 必须严格按这个顺序） ──
 const PHASE_ORDER = [
-  'settings', 'contributors', 'artists', 'albums', 'sponsors',
+  'settings', 'artists', 'albums', 'sponsors',
   'articles', 'friend_categories', 'mail_logs',
   'album_contributors', 'songs', 'song_secrets',
   'song_contributors', 'lyric_versions', 'song_lyric_doubts',

@@ -67,7 +67,7 @@
         <el-table-column label="操作" width="110" align="center">
           <template #default="{ row }">
             <template v-if="tab === 'pending'">
-              <el-button v-if="row.kind === 'batch'" link type="success" size="small" @click="openBatchReviewForBatch(row)">审核整批</el-button>
+              <el-button v-if="row.kind === 'batch'" link type="success" size="small" @click="openBatchReviewForBatch(row as ListEntry)">审核整批</el-button>
               <el-button v-else link type="primary" size="small" @click="openReview(row.row)">审核</el-button>
             </template>
             <template v-else>
@@ -1071,9 +1071,9 @@ function parseEmail(row: any): string {
 }
 
 /**
- * 批量解析投稿邮箱：投稿记录 contact_value 优先；为空时回退查贡献者资料。
- * （老贡献者投稿不强制填邮箱，但其资料库里有 → 审核结果邮件不该因此蒸发。）
- * 一次 in 查询批量取回，避免逐行 N+1。
+ * 批量解析投稿邮箱：投稿记录 contact_value 优先；为空时回退查账号资料。
+ * （老贡献者投稿不强制填邮箱，但其账号资料里有 → 审核结果邮件不该因此蒸发。）
+ * 账号资料在 identity schema，浏览器读不到，统一经管理员账号服务批量取回，避免逐行 N+1。
  */
 async function emailMapOf(rows: any[]): Promise<Map<string, string>> {
   const map = new Map<string, string>()
@@ -1086,15 +1086,14 @@ async function emailMapOf(rows: any[]): Promise<Map<string, string>> {
   }
   if (needLookup.length) {
     try {
-      const ids = [...new Set(needLookup.map(r => r.contributor_id))]
-      const { data } = await supabase.from('contributors').select('id,contact_value').in('id', ids)
-      const cvById = new Map<string, any>((data || []).map((c: any) => [c.id, c.contact_value]))
+      const ids = [...new Set(needLookup.map(r => r.contributor_id as string))]
+      const result = await adminApi.callAdminAccounts<{ items: { id: string; email: string }[] }>({
+        action: 'contact-emails',
+        ids,
+      })
+      const emailById = new Map((result.items || []).map(item => [item.id, item.email]))
       for (const row of needLookup) {
-        try {
-          const cv = cvById.get(row.contributor_id)
-          const obj = typeof cv === 'string' ? JSON.parse(cv || '{}') : (cv || {})
-          map.set(row.id, obj['email'] || obj['邮箱'] || '')
-        } catch { map.set(row.id, '') }
+        map.set(row.id, emailById.get(row.contributor_id) || '')
       }
     } catch { /* 回退查询失败：保持无邮箱，由 notifyByEmail 提示 */ }
   }
@@ -1287,40 +1286,30 @@ async function publishSubmission(sub: any, newList: { item: any; types: string[]
       }
     }
 
-    // 5. 贡献者四路逻辑（关联: none/update/clear；未关联: 新建）
+    // 5. 作者归属（账号体系）：投稿必须登录，账号即作者，不再新建任何资料行
+    //    - 已关联旧贡献者（迁移前投稿）：沿用原 contributor_id
+    //    - 新投稿：直接取 submitter_account_id
+    //    - 历史匿名投稿两者都为空：保持 NULL，不做猜测性回填
     const contactValue = sub.contact_value || {}
     const bio = sub.submitter_bio != null ? String(sub.submitter_bio) : null
-    let contributorId = sub.contributor_id || null
+    let contributorId = sub.contributor_id || sub.submitter_account_id || null
     let action = 'none'
 
     if (contributorId) {
       if (sub.submitter_request_clear) {
-        await adminApi.update('contributors', contributorId, {
-          avatar: null, bio: '', public_bio: true, contact_value: {}, public_contact: false, location: '', sort: 0,
-        })
+        await adminApi.callAdminAccounts({ action: 'profile-clear', id: contributorId })
         action = 'clear'
       } else if (sub.submitter_request_update) {
-        const patch: Record<string, unknown> = { contact_value: contactValue, public_contact: !!sub.submitter_public_contact }
+        const patch: Record<string, unknown> = {
+          action: 'profile-update',
+          id: contributorId,
+          contact_value: contactValue,
+          public_contact: !!sub.submitter_public_contact,
+        }
         if (bio !== null) patch.bio = bio
-        await adminApi.update('contributors', contributorId, patch)
+        await adminApi.callAdminAccounts(patch)
         action = 'update'
       }
-    } else {
-      // 批量发布时连续 insert 用 UUID 保证主键唯一
-      contributorId = crypto.randomUUID()
-      await adminApi.insert('contributors', {
-        id: contributorId,
-        name: sub.user_name || '匿名贡献者',
-        bio: bio ?? '通过投稿自动创建的贡献者',
-        contact_value: contactValue,
-        public_contact: !!sub.submitter_public_contact,
-        public_bio: true,
-        tags: ['歌词提交'],
-        is_owner: false,
-        sort: 0,
-      })
-      refs.contributor_id = contributorId
-      action = 'new'
     }
 
     // 6+7. 专辑沿用/新建 + 插入歌曲（资料更新/补充版本无歌曲实体，跳过）
@@ -1391,7 +1380,7 @@ async function publishSubmission(sub: any, newList: { item: any; types: string[]
           const versions = sd.versions
             .filter((v: any) => v.lrc?.trim())
             .map((v: any) => ({ lang: v.lang?.trim() || 'zh', kind: v.kind, rows: parseLrcToRows(v.lrc) }))
-          await saveLyricLines(songId, versions)
+          await saveLyricLines(songId, versions, undefined, supabase)
         } catch (e: any) {
           console.warn('[发布]多语言版本写行表失败:', e?.message)
           throw new Error(`歌曲已插入但多语言版本写入失败（${e?.message}），请撤回后重试`)
@@ -1482,7 +1471,7 @@ async function publishSubmission(sub: any, newList: { item: any; types: string[]
         })
         if (lvErr) throw lvErr
         try {
-          await saveLyricLines(targetSongId, versions, vid)
+          await saveLyricLines(targetSongId, versions, vid, supabase)
         } catch (e: any) {
           console.warn('[发布]补充版本行表写入失败:', e?.message)
           throw new Error(`版本容器已创建但行表写入失败（${e?.message}），请撤回后重试`)
@@ -1506,19 +1495,19 @@ async function publishSubmission(sub: any, newList: { item: any; types: string[]
 
     if (!silent) {
       const actionText = isProfile
-        ? '（已更新贡献者资料）'
+        ? '（已更新账号资料）'
         : isVersion
-          ? (action === 'new' ? '（已自动创建贡献者）' : '（已关联贡献者）')
-          : { none: '（已关联贡献者）', new: '（已自动创建贡献者）', update: '（已更新贡献者资料）', clear: '（已清空贡献者资料）' }[action]
-      ElMessage.success(isProfile ? '已通过，贡献者资料已更新' : isVersion ? '审核通过，歌词版本已发布' + actionText : '审核通过，已发布' + actionText)
+          ? '（已关联账号）'
+          : { none: '（已关联账号）', update: '（已更新账号资料）', clear: '（已清空账号资料）' }[action]
+      ElMessage.success(isProfile ? '已通过，账号资料已更新' : isVersion ? '审核通过，歌词版本已发布' + actionText : '审核通过，已发布' + actionText)
     }
     return 'ok'
   } catch (e: any) {
-    // 补偿回滚：refs 有实际产物（新建艺术家/贡献者/专辑/歌曲任一）→ 不能清 refs、
+    // 补偿回滚：refs 有实际产物（新建艺术家/专辑/歌曲任一）→ 不能清 refs、
     // 也不能拉回 pending（pending tab 无撤回按钮，重审会重复建歌）；
     // 留在已通过 tab + 保留 refs，让「撤回」走级联回收后可重审。无任何产物才拉回 pending。
     // 回滚用 fire-and-forget：回滚自身失败不能掩盖原始错误
-    const hasPartial = refs.artist_ids.length > 0 || !!refs.album_id || !!refs.song_id || !!refs.contributor_id || (refs.lyric_version_ids?.length || 0) > 0
+    const hasPartial = refs.artist_ids.length > 0 || !!refs.album_id || !!refs.song_id || (refs.lyric_version_ids?.length || 0) > 0
     const rollback: Record<string, any> = hasPartial
       ? { published_refs: refs }
       : { status: 'pending', approved_at: null, published_refs: null }
@@ -1618,8 +1607,9 @@ async function recallRejected(rows: any[]) {
  * 撤回投稿（回到待审核，测试 / 误发布用）：
  * - 先按 published_refs 回收发布产物——删本次新建的歌词版本（行表行 → lyric_versions）→
  *   删歌曲 → 删本次新建的专辑（若无其他歌引用）→
- *   删本次新建的艺术家（若无其他歌/专辑引用）→ 删本次新建的贡献者（若无其他歌/版本引用）；
+ *   删本次新建的艺术家（若无其他歌/专辑引用）；
  *   沿用的库内实体不删，只回收「本次发布新建的」。不清理的话再次通过会重复建歌/建版本
+ *   注：账号体系下作者归属是登录身份，撤回不删除账号（历史 refs.contributor_id 忽略）。
  * - 投稿状态回 pending，清空 approved_at / published_refs
  */
 async function recallSubmissions(rows: any[]) {
@@ -1628,7 +1618,7 @@ async function recallSubmissions(rows: any[]) {
     return
   }
   const hint = rows.some(r => r.published_refs)
-    ? `将先回收其发布产物（歌词版本/歌曲/本次新建的专辑/艺术家/贡献者，被其他内容引用的保留），再回到待审核`
+    ? `将先回收其发布产物（歌词版本/歌曲/本次新建的专辑/艺术家，被其他内容引用的保留），再回到待审核`
     : `将回到待审核`
   try {
     await ElMessageBox.confirm(`确定撤回 ${rows.length} 条已通过的投稿？${hint}`, '撤回投稿', { type: 'warning' })
@@ -1638,15 +1628,14 @@ async function recallSubmissions(rows: any[]) {
   const allRefs = rows.map(r => r.published_refs || {})
   const songIds = [...new Set(allRefs.map(f => f.song_id).filter(Boolean))] as string[]
   const directAlbumIds = [...new Set(allRefs.map(f => f.album_id).filter(Boolean))] as string[]
-  const contributorIds = [...new Set(allRefs.map(f => f.contributor_id).filter(Boolean))] as string[]
   /** 本次发布新建的歌词版本（song_version 投稿产物；撤回时先删行表行再删版本） */
   const versionIds = [...new Set(allRefs.flatMap(f => f.lyric_version_ids || []))] as string[]
   /** 艺术家删除候选 = 各行显式记录的新建艺术家（关系行里的库内艺术家不在删除范围） */
   const artistDeleteIds = [...new Set(allRefs.flatMap(f => f.artist_ids || []))] as string[]
 
-  let contribRows: any[], songRows: any[], songsOfDirectAlbums: any[], albumContribDirect: any[], songsOfContributors: any[], usageSongRows: any[], usageArtistAlbumRows: any[], versionsOfContributors: any[]
+  let contribRows: any[], songRows: any[], songsOfDirectAlbums: any[], albumContribDirect: any[], usageSongRows: any[], usageArtistAlbumRows: any[]
   try {
-    ;[contribRows, songRows, songsOfDirectAlbums, albumContribDirect, songsOfContributors, usageSongRows, usageArtistAlbumRows, versionsOfContributors] = await Promise.all([
+    ;[contribRows, songRows, songsOfDirectAlbums, albumContribDirect, usageSongRows, usageArtistAlbumRows] = await Promise.all([
     // 删歌牵涉的艺术家（幸存者重算 types 用）
     songIds.length ? adminApi.getAll('song_contributors', { select: 'song_id,artist_id', in: { song_id: songIds } }) : Promise.resolve([]),
     // 本次删的歌挂的专辑（refs 未直接记 album_id 时经此反查）
@@ -1655,14 +1644,10 @@ async function recallSubmissions(rows: any[]) {
     directAlbumIds.length ? adminApi.getAll('songs', { select: 'id,album_id', in: { album_id: directAlbumIds } }) : Promise.resolve([]),
     // 直引专辑的艺术家（重算 types 用）
     directAlbumIds.length ? adminApi.getAll('album_contributors', { select: 'album_id,artist_id', in: { album_id: directAlbumIds } }) : Promise.resolve([]),
-    // 贡献者的残余歌曲引用
-    contributorIds.length ? adminApi.getAll('songs', { select: 'id,contributor_id', in: { contributor_id: contributorIds } }) : Promise.resolve([]),
     // 艺术家删除候选的全部歌曲关系行（判定可删：排除本次删歌后无引用）
     artistDeleteIds.length ? adminApi.getAll('song_contributors', { select: 'song_id,artist_id', in: { artist_id: artistDeleteIds } }) : Promise.resolve([]),
     // 艺术家删除候选的全部专辑关系行
     artistDeleteIds.length ? adminApi.getAll('album_contributors', { select: 'album_id,artist_id', in: { artist_id: artistDeleteIds } }) : Promise.resolve([]),
-    // 贡献者的残余歌词版本引用（版本级贡献者：歌曲没挂但版本挂着也算占用）
-    contributorIds.length ? adminApi.getAll('lyric_versions', { select: 'id,contributor_id', in: { contributor_id: contributorIds } }) : Promise.resolve([]),
     ])
   } catch (e: any) {
     ElMessage.error('撤回失败，预读取引用数据出错：' + (e?.message || e))
@@ -1691,8 +1676,6 @@ async function recallSubmissions(rows: any[]) {
   /** 行关联的专辑：refs 直接记录的，或经本次歌曲反查的 */
   const rowAlbumId = (f: any) => f.album_id || albumOfSong.get(f.song_id)
   const delSongIds = new Set(songIds)
-  /** 本次要删的歌词版本（行表行先删，版本本身随之删） */
-  const delVersionIds = new Set(versionIds)
   const delAlbumIds = new Set<string>()
   for (const aid of [...new Set([...directAlbumIds, ...songAlbumIds])]) {
     const stillUsed = allSongsByAlbum.some((s: any) => s.album_id === aid && !delSongIds.has(s.id))
@@ -1701,12 +1684,8 @@ async function recallSubmissions(rows: any[]) {
   const artistStillUsed = (aid: string) =>
     usageSongRows.some((r: any) => r.artist_id === aid && !delSongIds.has(r.song_id)) ||
     usageArtistAlbumRows.some((r: any) => r.artist_id === aid && !delAlbumIds.has(r.album_id))
-  const contributorStillUsed = (cid: string) =>
-    songsOfContributors.some((s: any) => s.contributor_id === cid && !delSongIds.has(s.id)) ||
-    // 版本级贡献者：名下还有未被本次撤回删除的歌词版本也算占用
-    versionsOfContributors.some((v: any) => v.contributor_id === cid && !delVersionIds.has(v.id))
 
-  // ===== 删除阶段：分相执行（版本 → 歌 → 专辑 → 艺术家 → 贡献者），只做删除不再查库。
+  // ===== 删除阶段：分相执行（版本 → 歌 → 专辑 → 艺术家），只做删除不再查库。
   // 分相的原因：跨行共享实体必须等全部歌曲删完再判删，否则 FK RESTRICT 会拦住先行删除的行
   const failed: string[] = []
   const rowFailed = new Set<number>()
@@ -1763,16 +1742,7 @@ async function recallSubmissions(rows: any[]) {
       failed.push(`艺术家 ${aid} 回收失败：${e?.message || e}`)
     }
   }
-  // 4) 新建贡献者
-  for (const cid of contributorIds) {
-    if (contributorStillUsed(cid)) continue
-    try {
-      await adminApi.remove('contributors', cid)
-    } catch (e: any) {
-      allRefs.forEach((f, i) => { if (f.contributor_id === cid) rowFailed.add(i) })
-      failed.push(`贡献者 ${cid} 回收失败：${e?.message || e}`)
-    }
-  }
+  // 注：账号体系下作者归属是登录身份，撤回不删除账号（旧 contributors 表已归档，不再回收）
 
   // 幸存艺术家重算 types：types 由歌曲/专辑关联派生，删歌后清掉失去作品支撑的类型
   try {

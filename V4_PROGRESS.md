@@ -6,6 +6,65 @@
 
 ---
 
+## 0. 会话交接（2026-12-22 最新）
+
+### 0.1 代码与分支
+
+- 分支 `feature/user-auth-submissions`，最新提交 `bfd3f1b`，已推送 `origin/feature/user-auth-submissions`。
+- 该提交含 87 个文件（`sql/28`~`sql/38`、账号/评论/后台云函数与前端、本文件），**不含** `src/data/changelog.ts`、`CHANGELOG.md`、README 能力条目。
+- 提交信息末行已写明豁免理由：更新日志与 README 能力条目待 v4 账号体系完成并合入主站后再补。
+- `changelog.ts` / `CHANGELOG.md` 已还原到 `2026-12-14` 状态，工作区干净。
+- 未合并 `main`，未切换正式站。
+
+### 0.2 线上部署
+
+| 项 | 值 |
+| --- | --- |
+| v4 地址 | <https://v4.lrcshare.com>、<https://lrcshare-v4.netlify.app> |
+| 当前 Production Deployment | `6b29d75d7720007c189cd25c` |
+| 入口 | `app-DuB91Ydc.js` |
+| 构建模式 | `npm run build -- --mode v4`；`VITE_COMMENTS_ENABLED=true`、`VITE_MAIL_BASE=https://lrcshare-v4.netlify.app`、`VITE_IMAGE_BACKUP_URL=` |
+| 部署命令 | `npx --yes netlify-cli@latest deploy --prod --no-build --dir=dist --functions=netlify/functions --site=a5603d24-bbc3-46f5-872a-a06e0128eb6f` |
+
+### 0.3 环境事实（重要，勿混淆）
+
+- v4 站点连接的认证库是远程共享 Supabase 的**测试库**，项目 ref `gsgtuzjzhruynrjvlhpu`，`AUTH_DB_SCHEMA=identity`。
+- `.env.v4.local` 中的 `AUTH_DATABASE_URL` 指向另一个 Neon 库（`neondb`），**不要**用它判断或操作 v4 认证库。
+- v4 后台走 Supabase Auth，与前台 Better Auth 是两套登录态：入口 `https://v4.lrcshare.com/admin/login`，账号 `v4-admin@lrcshare.test`。`.test` 是保留域名收不到邮件，密码只能经 Admin API 重置；密码未写入本文件。
+- v4 Supabase 项目的 Site URL 仍是 `localhost:3000`，因此邮件类链接错误；要用邮件流程需先在控制台改为 `https://v4.lrcshare.com` 并加 Redirect URLs。
+- 用户在 `pjcjxvqzueageulvpury` 项目建过一个账号，与 v4 无关；若它是正式主站项目，该账号应清理。
+
+### 0.4 已完成
+
+- 账号体系：注册/验证/找回/改绑邮箱、登录会话、公开资料、我的投稿、邀请激活。
+- 账号安全：TOTP 二步验证 + 10 个一次性备用码 + 信任设备 30 天，开启/关闭/重置均需密码确认。
+- 评论：全站按路径共用评论区、两级回复、点赞、本人删除；管理员隐藏/恢复/彻底删除；已删除且无子回复不再残留占位。
+- 后台：评论管理批量操作 + 时间范围/路径/关键词筛选 + 前端分页；AccountsView（两张表）、BannedIpsView、DoubtsView、MailLogsView 统一 `AdminTable` + 移动端卡片；`AdminTable` 增加 `#empty` 插槽；状态筛选补中文 placeholder；日期控件与分页中文化（注册 `dayjs/locale/zh-cn`）。
+- 一次性 E2E 账号及关联数据已物理清理，认证库仅剩真实账号 `XgI3g7mrWP4DB8KACWOxgS1fCvtxyi57`。
+
+### 0.5 下一步（按顺序）
+
+0. ✅ 已完成补充（2026-12-22）：P2 类型治理——旧后台 24 个 `DefaultRow` 类型错误已清零，`npm run type-check` 退出码 0（详见 [5.1](#51-最近一次验证结果) 与第 8 节最新日志）。
+0. ✅ 已完成补充（2026-12-22）：GoTrue 多实例告警已消除——前台 `supabase` 客户端退出登录态管理（独立 `storageKey` + 关闭会话持久化/自动刷新/URL 会话探测），后台路由守卫改读 `supabaseAdmin`；本地 `localhost:17321` 实测首页与 `/admin/login` 控制台均无该告警。
+0. ✅ 已完成补充（2026-12-22）：`vite-ssg` 28.3.0 → **29.1.0**、`@unhead/vue` 2.1.17 → **3.5.5**（29 内置 unhead v3 与项目 v2 冲突，必须同步升级），控制台 `VUE_ROUTER_R0025` 告警消除；v4 构建成功且 SSG 页面数不变（778/469/354/45/4），**尚未部署**。
+0. ✅ 已完成补充（2026-12-22）：C 组补测全部通过——有子回复的删除占位、后台评论批量隐藏/恢复/彻底删除、错误 TOTP 锁定、回复邮件真实送达（用户确认收到）；一次性账号与全部测试数据已物理清理。
+1. **更新日志清单（只在合入主分支时写，不得在测试分支写）**，共三条：
+   - 账号体系：注册 / 验证 / 找回 / 会话 / 我的投稿，账号归属与公开贡献者身份分开记录。
+   - 评论区：验证邮箱后可评论、两级回复、点赞、本人删除；管理员可隐藏 / 恢复 / 彻底删除。
+   - 账号安全与后台：TOTP 二步验证 + 备用码 + 信任设备；后台评论管理与表格统一。
+   同时补 `README.md` 功能清单与数据库演进（`sql/28`~`sql/38`），措辞改为上线口径，不得再写“v4 测试中”。
+2. 未实测分支：有子回复的删除占位、错误 TOTP 锁定、手机真实扫码、信任设备自然到期、回复邮件真实送达、后台批量操作与筛选的用户实测。
+3. P1 历史贡献者合并业务决策（作品归属回填、旧作者页别名、重名/冲突合并）。定案前 `show_in_contributors` / `is_owner` 只是记录，前台仍读 `public.contributors`。
+4. 正式迁移需单独审批：正式 Supabase 执行 SQL、环境变量、域名切换、历史评论迁移。
+5. 已知未改：`SubmissionsView` 批量审核弹窗与 `UsageView` IP 明细仍是裸 `el-table`（位于弹窗/嵌套区域，套 `AdminTable` 会破坏布局）。
+
+### 0.6 工作区注意
+
+- 未跟踪且刻意不提交：`mtw-plugin/`、`.worktrees/`、`.trae/`、`.trae-html-share-packages/`、`docs/code-review/`、`about-page-rewrite.md`、`.tmp-v4-restore.log`。
+- 临时脚本一律放 `C:\Users\xmy32\AppData\Local\Temp` 并删除，不落工作区。
+
+---
+
 ## 1. 环境与发布信息
 
 | 项目 | 当前记录 |
@@ -202,7 +261,7 @@ npx --yes netlify-cli@latest deploy --prod --no-build \
 - ✅ 关闭时 `showComments` 直接为 `false`；开启时也会排除 `/account`、`/admin`、登录/验证、`/r/`、`/v/` 等页面；E2E 中稳定加载后这些页面均无评论区。
 - ✅ 2026-12-21 已用一次性隔离账号完成歌曲页（`/song/e00ab648-e47e-40d7-b141-74cabfd488c8`）浏览器 E2E：游客只读且“去登录”携带 `redirect`；未验证账号显示验证引导；已验证账号主评论、二级回复、点赞/取消、刷新持久化、`rootId` 展开回复、主评论与回复自删（显示“该评论已删除”）全部通过；测试评论、点赞与限流键已物理清理，`public.comments` / `public.comment_likes` 复核为 0。
 - ✅ 2026-12-22 评论管理后台已统一到 `AdminTable` 并随 `6b29d2da` 部署：行选择 + 批量隐藏/恢复/彻底删除、状态（默认“全部状态”）+ 日期范围 + 页面路径 + 内容关键词筛选、前端分页 10/20/50、移动端卡片、列宽改 `min-width` + `show-overflow-tooltip`（去掉操作列 `fixed`）。后端 [`admin-comments.mjs`](./netlify/functions/admin-comments.mjs) 的 list 新增 `keyword`/`from`/`to`，`limit` 上限提到 500，moderate 支持 `commentIds`（上限 200）并汇总成功/失败。已知边界：已删除评论正文已清空，内容关键词搜不到；批量彻底删除主评论会级联删回复。
-- ✅ 无子回复的已删除主评论过滤已随 `6b29d2da` 部署（[`comments.mjs`](./netlify/functions/comments.mjs#L55-L64)），线上 `/api/comments?path=/` 返回空列表，截图中的残留占位已不再出现；有子回复的占位分支因库内无样本仍未实测。
+- ✅ 无子回复的已删除主评论过滤已随 `6b29d2da` 部署（[`comments.mjs`](./netlify/functions/comments.mjs#L55-L64)），线上 `/api/comments?path=/` 返回空列表，截图中的残留占位已不再出现；**有子回复的占位分支已于 2026-12-22 补测通过**：主评论+子回复存在时删除主评论，前台显示「该评论已删除」+「查看 1 条回复」，再删子回复后占位消失并回到「还没有评论，来抢沙发。」。
 - 🐛 E2E 发现并已修复、已部署（`6b294d4e`，入口 `app-CaMP71RI.js`）：未验证账号看到的“前往用户中心”文案与实际链接 `/login?redirect=...` 不一致。已改为游客保留“去登录”→ `loginTarget`；已登录未验证显示“前往邮箱验证”→ 新增 `verifyEmailTarget`（`/verify-email?redirect=<当前路径>`，由 VerifyEmailView 验证成功后回跳），见 [`CommentThread.vue`](./src/components/comments/CommentThread.vue#L32-L35)。部署后线上冒烟：三域名均引用 `app-CaMP71RI.js`，线上 JS 含“前往邮箱验证”与 `verify-email?redirect=` 拼接、旧文案 0 处；独立浏览器游客视角歌曲页“去登录”href 精确为 `/login?redirect=%2Fsong%2Fe00ab648-e47e-40d7-b141-74cabfd488c8`，页面无“前往邮箱验证/前往用户中心”，控制台无 error。已登录未验证分支的线上点击复验仍待一次性未验证账号（本次按用户选择不新建账号）。
 - ✅ 后台已有评论管理路由 `/admin/comments`，支持按状态、页面路径查询，以及隐藏、恢复、彻底删除；后台审核与回复邮件真实送达本轮尚未验收（自回复按 [`comment-notify.mjs`](./netlify/functions/_lib/comment-notify.mjs#L48-L51) 既有逻辑跳过通知）。
 
@@ -227,7 +286,7 @@ npx --yes netlify-cli@latest deploy --prod --no-build \
 - ✅ 服务端 [`auth.mjs`](./netlify/functions/_lib/auth.mjs#L142-L157) 接入 Better Auth `twoFactor`（issuer `LrcShare`、`twoFactorTable: 'auth_two_factor'`、10 个加密备用码、TOTP 6 位/30 秒、信任设备 30 天）；客户端 [`authClient.ts`](./src/lib/authClient.ts) 接入 `twoFactorClient`，`AuthUser` 增加可选 `twoFactorEnabled`。
 - ✅ UI：[`TwoFactorSection.vue`](./src/components/account/TwoFactorSection.vue) 提供密码确认、浏览器本地二维码/手动密钥、10 个备用码一次性展示与保存确认、6 位 TOTP 确认绑定、重新生成备用码、密码确认关闭；[`LoginView.vue`](./src/views/auth/LoginView.vue) 在 `/login` 页内切换 TOTP/备用码第二步挑战，支持信任设备、错误提示与返回密码登录。
 - ✅ 随 `6b29215b` 部署后，用一次性账号完成绑定 → TOTP 登录 → 备用码一次性登录 → 重新生成（旧备用码全部失效、新码可用）→ 信任设备（库内新增 `trust-device-*` 记录，同浏览器免挑战）→ 清除 trust 记录后 TOTP 登录 → UI 关闭 2FA（`twoFactorEnabled` 复位、`auth_two_factor` 行与 trust 记录删除）全链路 E2E；账号及全部关联数据已物理清理。
-- 未覆盖：真实手机扫码、信任设备 30 天自然到期、错误 TOTP/账号锁定路径（刻意避免触发长期锁定）；本期不做管理员重置/关闭他人 2FA。
+- 未覆盖：真实手机扫码、信任设备 30 天自然到期；错误 TOTP/账号锁定路径已于 2026-12-22 用一次性账号补测通过（单次挑战错 5 次 → `400 TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE` 并作废 two-factor cookie；累计错 10 次 → 库内 `failedVerificationCount=10`、`lockedUntil` +15 分钟 → 后续校验 `429 ACCOUNT_TEMPORARILY_LOCKED`）；本期不做管理员重置/关闭他人 2FA。
 
 ---
 
@@ -254,15 +313,18 @@ npx --yes netlify-cli@latest deploy --prod --no-build \
 
 ### 5.1 最近一次验证结果
 
+- ✅ 2026-12-22 `VUE_ROUTER_R0025` 告警消除：[`package.json`](./package.json) 将 `vite-ssg` 28.3.0 升至 **29.1.0**（其内部守卫已改为返回值式，不再使用 `next()`），同时把 `@unhead/vue` 由 2.1.17 升到 **3.5.5**（vite-ssg 29 内置 unhead v3，版本不一致会导致构建报 `head.render is not a function`）。验证：`npm run type-check` 退出码 0；`--mode v4` 构建 `Build finished.`，SSG 778 歌曲 / 469 艺术家 / 354 专辑 / 45 贡献者 / 4 文章；首页标题与 description、歌曲页标题正常；本地 `localhost:17321` 首页与 `/admin/login` 控制台零告警零错误。未部署。
+- ✅ 2026-12-22 GoTrue 多实例告警消除：[`src/lib/supabase.ts`](./src/lib/supabase.ts#L64-L82) 前台客户端改为 `persistSession: false` + `autoRefreshToken: false` + `detectSessionInUrl: false` + 独立 `storageKey: 'lrcshare-public-readonly'`；[`src/router/index.ts`](./src/router/index.ts#L100-L104) 后台守卫改读 `supabaseAdmin.auth.getSession()`。`npm run type-check` 退出码 0；本地 `localhost:17321` 首页与 `/admin/login` 控制台仅剩既有 `VUE_ROUTER_R0025` 告警，无 `Multiple GoTrueClient instances`；首页艺术家/最新歌词数据正常渲染。
+- ✅ 2026-12-22 旧后台 `DefaultRow` 类型错误清零：9 个后台页面 24 处模板调用补 `row as 目标类型` 断言（AlbumsView、ApiKeysView、ArticlesView、ArtistsView、ContributorsView、FriendsView、MusicSharesView、SponsorsView、SubmissionsView），沿用 AccountsView / BannedIpsView / CommentsView 既有写法；`npm run type-check` 退出码 **0**、零 error；`git diff --stat` 为 24 增 24 删，纯编译期断言、无运行行为变化；`git diff --check` 通过。
 - ✅ 2026-12-22 评论引导链接修复已部署并冒烟通过（`6b294d4e7f63a671a7ce5c32`）：`lrcshare-v4.netlify.app`、`v4.lrcshare.com`、Unique URL 首页均 200 且引用 `app-CaMP71RI.js`；`/verify-email`、`/login` 200；评论 API 空列表 200；线上 JS（188,933 字节）含“前往邮箱验证”1 处、`verify-email?redirect=` 1 处、旧文案“前往用户中心”0 处；独立浏览器游客歌曲页“去登录”href 与预期完全一致、无 error 级控制台消息（仅既有 GoTrue 多实例 warn）。
 - ✅ 2026-12-21 评论引导链接修复后复建：[`CommentThread.vue`](./src/components/comments/CommentThread.vue) 编辑器诊断 0；`npm run type-check` 退出码 2，仍为 **24** 个旧后台 `DefaultRow` 错误（9 个 admin 页面），`src/components/comments/` 0 错误；`git diff --check` 通过；`VITE_COMMENTS_ENABLED=true VITE_MAIL_BASE=https://lrcshare-v4.netlify.app VITE_IMAGE_BACKUP_URL= npm run build -- --mode v4` 成功（`Build finished.`，SSG 778 歌曲 / 469 艺术家 / 354 专辑 / 45 贡献者 / 4 文章），新入口 `app-CaMP71RI.js`；产物含“前往邮箱验证”文案与 `verify-email?redirect=` 拼接 1 处，旧正式 host `opentrust.net` 0 处、`lrcshare-v4.netlify.app` 6 处、`.supabase.co` 4 处；旧入口 `app-d5PDgKQd.js` 已随 outDir 清理移除。
 - ✅ 2026-12-21 深夜 2FA 代码 + 评论启用构建（随后已部署为 `6b29215b`）：`node --check netlify/functions/_lib/auth.mjs` 与 netlify/functions 下全部 29 个 `.js/.mjs` 语法检查通过；改动 Vue/TS 文件编辑器诊断 0；`npm run type-check` 仍仅余 24 个旧后台 `DefaultRow` 错误，本次新增文件 0 错误；`VITE_COMMENTS_ENABLED=true ... npm run build -- --mode v4` 成功，产物评论开关、2FA 代码分包和 v4 环境 host 扫描符合预期；`git diff --check` 指定文件通过。
 - ✅ 2026-12-21 邮箱换绑 + 守卫收紧已部署（`6b28daa8`）并完成真实邮件 E2E：`node --check` 三个改动/新增 mjs 通过；`npm run build`（vite-ssg）成功；`git diff --check` 指定文件无空白错误；线上 401/403/400/200 用例、短链消费、邮箱落库、资料接口均核验通过（详见 3.4）。
-- ❗ 本次复跑 `npm run type-check` 仍有 **24** 个旧后台页面 `DefaultRow` 类型错误（FriendsView 实为 2 个，此前文档清点为 23）；本次改动的 router/auth/account/Verify 相关文件 0 新增错误。
+- ✅ 历史记录（2026-12-22 已清零，见本节首条）：此前复跑 `npm run type-check` 曾有 **24** 个旧后台页面 `DefaultRow` 类型错误（FriendsView 实为 2 个，此前文档清点为 23）；当时改动的 router/auth/account/Verify 相关文件 0 新增错误。
 - ✅ 此前用户中心左侧菜单任务：`npm run build`（含 `vue-tsc --noEmit`）成功，SSG 页面生成与 `AccountLayout` 代码分割正常。
 - ✅ 本次改动文件编辑器诊断：AccountLayout、ProfileView、main.ts 均为 0。
 - ✅ `git diff --check`：本次指定文件无空白错误；Git 仅提示 LF/CRLF 转换 warning。
-- ❗ `npm run type-check`（侧栏任务当时的记录）：退出码为 2，当时清点为 23 个旧后台页面 `DefaultRow` 类型错误（2026-12-21 晚复跑核实总数为 24，FriendsView 有 2 个），分布在：
+- ✅ 历史记录（该批错误已于 2026-12-22 全部清零，以下文件清单仅作留档）：`npm run type-check`（侧栏任务当时的记录）退出码为 2，当时清点为 23 个旧后台页面 `DefaultRow` 类型错误（2026-12-21 晚复跑核实总数为 24，FriendsView 有 2 个），分布在：
   - `src/views/admin/AlbumsView.vue`
   - `src/views/admin/ApiKeysView.vue`
   - `src/views/admin/ArticlesView.vue`
@@ -336,7 +398,7 @@ E2E 清单结果：
 - ✅ 本次新增/修改 Vue、TS 文件编辑器诊断 0；`npm run type-check` 无新增错误，仍仅余 24 个旧后台 `DefaultRow` 错误。
 - ✅ 带评论开关的 v4 构建成功，2FA 代码进入 `ProfileView-*.js` 与 `LoginView-*.js` 分包；已随 `6b29215b` 部署（1886 files / 17 函数入口，`Deploy is live!`）。
 - ✅ 隔离 E2E（一次性账号 `lrcshare.e2e.mxxbzji35a6789b7@example.invalid`，已物理清理）：真实 UI 注册 → 库内置 `emailVerified=true` → 密码校验/二维码/手动密钥/10 备用码 → 浏览器 WebCrypto 计算 TOTP 完成绑定（库内字段核对正确）→ 退出后页内 TOTP 挑战 → 备用码一次性登录 → 重新生成后旧备用码（含已消费/未消费）均被拒、新码可登录 → 勾选信任设备后库内出现 `trust-device-*` 记录且同浏览器免挑战 → 删除 trust 记录后 TOTP 登录成功 → UI 密码确认关闭 2FA 后 `twoFactorEnabled=false`、`auth_two_factor` 行与 trust 记录清零 → 普通密码登录恢复。
-- 未覆盖：真实手机扫码、信任设备 30 天自然到期、错误 TOTP/账号锁定路径（刻意避免触发长期锁定）。不得用真实主账号做绑定/解绑试验。
+- 未覆盖：真实手机扫码、信任设备 30 天自然到期（错误 TOTP/账号锁定路径已于 2026-12-22 补测通过，见 3.9）。不得用真实主账号做绑定/解绑试验。
 
 #### 6.3 评论系统启用与验收 ✅（已随 `6b29215b` 启用并完成浏览器 UI E2E；引导链接修复待重新部署）
 
@@ -347,8 +409,8 @@ E2E 清单结果：
 3. ✅ 浏览器 UI E2E 已通过（详见 3.7），测试数据已清理；稳定加载下 `/account/profile`、`/login`、`/r/*`、`/v/*`、`/verify-email`、`/admin`（跳 `/admin/login`）与未知路径 404 均无评论区。
 4. ✅ 未验证引导链接与文案不一致已修复并部署（`6b294d4e`，入口 `app-CaMP71RI.js`）；游客分支线上冒烟已通过，已登录未验证分支的点击复验（“前往邮箱验证”→ `/verify-email?redirect=...` → 验证后回跳歌曲页）仍待一次性未验证账号，可在下次 E2E 时补测。
 5. 仍待验收（需额外条件，不阻塞本次功能闭环）：
-   - 回复邮件通知真实送达（需要第二个可收信账号；自回复按 [`comment-notify.mjs`](./netlify/functions/_lib/comment-notify.mjs#L48-L51) 既有逻辑不发信）；
-   - `/admin/comments` 隐藏、恢复、彻底删除（需要管理员 Supabase 会话）；
+   - ✅ 回复邮件通知真实送达（2026-12-22 补测：真实账号为被回复人，测试账号回复后用户确认收到「【LrcShare】有人回复了你的评论」邮件）；
+   - ✅ `/admin/comments` 批量隐藏、恢复、彻底删除与关键词筛选（2026-12-22 用管理员会话在 UI 实测通过，见第 8 节最新日志）；
    - 账号页关闭“有人回复我的评论时发送邮件通知”后的行为。
 
 ### P1：历史作品归属与贡献者迁移 ⬜
@@ -374,8 +436,8 @@ E2E 清单结果：
 
 ### P2：质量与发布治理 🔒
 
-- 专项清理旧后台页面 24 个 `DefaultRow` 类型错误（需用户明确要求）。
-- 排查 GoTrue 多实例 warning，确认后台 Supabase 客户端是否重复初始化。
+- ✅ 旧后台页面 24 个 `DefaultRow` 类型错误已清零（2026-12-22，`npm run type-check` 退出码 0）。
+- ✅ GoTrue 多实例告警已消除（2026-12-22）：前台 `supabase` 客户端不再管理登录态（独立 `storageKey` + 关闭持久化/自动刷新/URL 探测），后台守卫统一走 `supabaseAdmin`，避免两个 GoTrueClient 争用同一存储键刷新令牌。
 - 整理当前大量未提交改动，按功能拆分为可审查提交。
 - v4 稳定后再规划正式主站发布：
   - 生产 SQL 与 GRANT/REVOKE；
@@ -564,3 +626,131 @@ E2E 清单结果：
 - 冒烟：两域名首页 200 且引用 `app-DuB91Ydc.js`；`/admin/login` 200；`AccountsView`、`BannedIpsView`、`CommentsView`、`DoubtsView` 分包 200；`/api/comments?path=%2F` 空列表。
 - 已知未改：`SubmissionsView` 批量审核弹窗与 `UsageView` IP 明细两处裸表，因位于弹窗/嵌套区域，套 `AdminTable` 会破坏布局。
 - 遗留 / 下一步：窄屏卡片形态与日期面板中文需目视确认；未 commit/push。
+
+### 2026-12-22（续 3） · 旧后台 24 个 DefaultRow 类型错误清零
+
+- 范围：清理 9 个旧后台页面在 `vue-tsc` 下的 `TS2345: Argument of type 'DefaultRow' is not assignable to type '...'` 类型错误，让 `npm run type-check` 归零；不改运行逻辑。
+- 根因：`el-table-column` 的 `#default` 插槽 `row` 由 Element Plus（2.14.5）推断为松散的 `DefaultRow`，直接传入 `openEdit(row: Album)` 这类强类型函数即报类型不兼容。
+- 改动文件（每处仅补 `row as 目标类型` 断言，共 24 处）：
+  - [`src/views/admin/AlbumsView.vue`](./src/views/admin/AlbumsView.vue#L33-L34)：`openEdit` / `removeOne` → `Album`
+  - [`src/views/admin/ApiKeysView.vue`](./src/views/admin/ApiKeysView.vue#L49-L56)：`toggleStatus` ×2 / `removeOne` → `ApiKey`
+  - [`src/views/admin/ArticlesView.vue`](./src/views/admin/ArticlesView.vue#L35-L36)：`openEdit` / `removeOne` → `Article`
+  - [`src/views/admin/ArtistsView.vue`](./src/views/admin/ArtistsView.vue#L48-L54)：`toggleShow` / `openEdit` / `removeOne` → `Artist`
+  - [`src/views/admin/ContributorsView.vue`](./src/views/admin/ContributorsView.vue#L34-L49)：`contactKeys` ×3 / `openEdit` / `removeOne` → `Contributor`
+  - [`src/views/admin/FriendsView.vue`](./src/views/admin/FriendsView.vue#L67-L68)：`openEdit` / `removeOne` → `Friend`
+  - [`src/views/admin/MusicSharesView.vue`](./src/views/admin/MusicSharesView.vue#L135-L138)：`openReview` / `openEdit` / `recallRow` / `deleteRow` → `MusicShare`
+  - [`src/views/admin/SponsorsView.vue`](./src/views/admin/SponsorsView.vue#L46-L47)：`openEdit` / `removeOne` → `Sponsor`
+  - [`src/views/admin/SubmissionsView.vue`](./src/views/admin/SubmissionsView.vue#L70)：`openBatchReviewForBatch` → 本文件 676 行本地 `interface ListEntry`
+- 写法来源：[`AccountsView.vue`](./src/views/admin/AccountsView.vue#L34)、[`BannedIpsView.vue`](./src/views/admin/BannedIpsView.vue#L50)、[`CommentsView.vue`](./src/views/admin/CommentsView.vue#L75) 早已使用同样的模板内断言，故这些页面原本 0 错误。
+- 未改动：`#card` 移动端插槽（`row` 为 `any`，无错误）、[`AdminTable.vue`](./src/components/admin/AdminTable.vue) 本身、`openReview(row: any)` 等松散签名函数、`SubmissionsView` 批量审核弹窗与 `UsageView` IP 明细两处裸表（既有已知问题）。
+- SQL / 环境变量：无新增、无变更。
+- 验证：`npm run type-check` 退出码 **0**（此前 24 个 error 全清）；`git diff --stat` 9 文件 24 增 24 删；`git diff --check` 通过（仅 LF/CRLF 提示）。类型断言在编译期擦除，页面渲染与交互行为不变，未起本地服务目视验收。
+- 部署：无。本轮纯类型改动、无运行行为变化，未重新构建与部署，可随下次功能发布一起上线。
+- 遗留 / 下一步：`SubmissionsView` 批量审核弹窗 / `UsageView` IP 明细两处裸表仍未统一；GoTrue 多实例告警由下一条日志处理；未 commit/push。
+
+### 2026-12-22（续 4） · GoTrue 多实例告警消除
+
+- 范围：消除浏览器控制台长期存在的 `Multiple GoTrueClient instances detected in the same browser context` 告警，并消除两个 GoTrueClient 共用同一 localStorage 会话键、同时自动刷新令牌的竞争风险（可能表现为后台随机掉登录态）。
+- 根因：[`src/lib/supabase.ts`](./src/lib/supabase.ts) 在模块顶层创建了两个客户端 `supabase`（前台数据）与 `supabaseAdmin`（后台），二者都使用默认 `auth` 配置，即同一 `storageKey`（`sb-<project-ref>-auth-token`）且默认 `persistSession` / `autoRefreshToken` 均为 `true`；`@supabase/auth-js` 按 `storageKey` 做实例计数（`GoTrueClient.nextInstanceID[storageKey]`），第二个实例即打印告警。
+- 事实核对：前台 `supabase` 的 `auth` 只有一处消费者——[`src/router/index.ts`](./src/router/index.ts#L100-L107) 的后台路由守卫；其余鉴权读取（[`useAdminAuth.ts`](./src/composables/useAdminAuth.ts#L3)、[`adminApi.ts`](./src/lib/adminApi.ts#L2)、AccountsView、CommentsView、DoubtsView、SubmissionsView、DashboardView、SongFormDialog）在更早改造中已统一走 `supabaseAdmin`。
+- 改动文件：
+  - [`src/lib/supabase.ts`](./src/lib/supabase.ts#L64-L82)：前台客户端新增 `auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'lrcshare-public-readonly' }`，并补充中文注释说明原因（前台只做匿名数据查询，不承担登录态；独立存储键避免与后台争用同一 GoTrue 存储键）。
+  - [`src/router/index.ts`](./src/router/index.ts#L100-L104)：后台守卫由 `supabase.auth.getSession()` 改为 `supabaseAdmin.auth.getSession()`（`supabaseAdmin` 保持 `persistSession: true` 与默认存储键，已登录后台会话不受影响）。
+- 未改动：`supabaseAdmin` 配置、`adminApi.ts`、`useAdminAuth.ts`、任何页面逻辑与 RLS。
+- 验证：
+  - `npm run type-check` 退出码 **0**；
+  - 本地 `npm run dev`（`localhost:17321`）：首页与 `/admin/login` 控制台均无 `Multiple GoTrueClient instances`，仅剩既有 `VUE_ROUTER_R0025`（`next()` 弃用）告警；后台登录页正常渲染；首页艺术家与「最新歌词」正常加载，说明前台匿名数据链路未受影响；
+  - 管理员真实登录后的会话读写未复测（缺口令），但守卫生效路径与 `supabaseAdmin` 存储键未变。
+- 部署：无（纯前端鉴权客户端配置调整，未重新构建/部署，可随下次发布一起上线）。
+- 遗留 / 下一步：`SubmissionsView` 批量审核弹窗 / `UsageView` IP 明细两处裸表仍未统一；`VUE_ROUTER_R0025` 由下一条日志处理；未 commit/push。
+
+### 2026-12-22（续 5） · vite-ssg 29 + @unhead/vue 3 升级（消除 next() 弃用告警）
+
+- 范围：消除控制台唯一剩余告警 `VUE_ROUTER_R0025`（导航守卫 `next()` 弃用）。
+- 根因：项目源码 0 处 `next()`（`grep '\bnext\('` 仅命中播放器 store/组件的方法）；告警来自 `vite-ssg@28.3.0` 内部注册的 `router.beforeEach((to, from, next) => { … next() })`，而项目 `vue-router` 已是 5.2.0。
+- 改动：[`package.json`](./package.json) / `package-lock.json`
+  - `vite-ssg` `^28.3.0` → `^29.1.0`（29 内部守卫改为 `router.beforeEach((to) => { … })`，已核对 29.1.0 的 `dist/index.mjs`）；
+  - `@unhead/vue` `^2.1.17` → `^3.5.5`：29.1.0 依赖 `@unhead/vue ^3.5.5`，两代并存会让构建在 `transformHtmlTemplate` 报 `head.render is not a function`，必须对齐。
+- 兼容性依据：vite-ssg 29.1.0 peerDeps 为 `vite ^8.0.0-0`、`vue ^3.2.10`、`vue-router ^4.0.1 || ^5.0.4`，当前 8.2.1 / 3.5.41 / 5.2.0 全部满足。
+- 验证：
+  - `npm run type-check` 退出码 **0**；
+  - `VITE_COMMENTS_ENABLED=true VITE_MAIL_BASE=https://lrcshare-v4.netlify.app VITE_IMAGE_BACKUP_URL= npm run build -- --mode v4` → `Build finished.`，`dist/song` 778、`dist/artist` 469、`dist/album` 354、`dist/contributor` 45、`dist/post` 4，与升级前一致；
+  - `dist/index.html` 标题/描述正常，歌曲页标题 `日本房间 - 蛋堡 - LrcShare` 正常（unhead v3 渲染无回归）；
+  - 本地 `localhost:17321` 首页与 `/admin/login` 控制台**零告警零错误**（GoTrue 多实例与 R0025 同时消失），首页艺术家 6 个、标题/描述正确。
+- 部署：无（`dist` 已是 v4 构建产物，未发布）。
+- 遗留 / 下一步：依赖变更需随下次发布一起上线；未 commit/push。
+
+### 2026-12-22（续 6） · C 组补测：评论占位 / 后台批量 / TOTP 锁定 / 回复邮件
+
+- 范围：补齐 0.5 第 2 条与 6.3 第 5 条列出的未覆盖分支；测试在 v4 线上（`https://v4.lrcshare.com`）+ 远程共享 Supabase 测试库执行，全部写入后物理清理。
+- 环境与账号：
+  - 一次性账号 `lrcshare.e2e.c1.7k2m9x@example.invalid`（Better Auth），注册后用 SQL 置 `emailVerified=true`，重新登录后评论权限生效；首次直接评论返回 `403 EMAIL_NOT_VERIFIED`，属会话 cookie 缓存旧用户快照（`cookieCache.maxAge=300`）的预期行为。
+  - 管理员登录走 `https://v4.lrcshare.com/admin/login`（Supabase Auth 管理员账号），口令按用户提供，未写入仓库或文档。
+- 结果：
+  1. **有子回复的删除占位** ✅：测试账号在 `/song/e00ab648-...` 发主评论 + 子回复 → 删主评论后前台显示「该评论已删除」+「查看 1 条回复」→ 再删子回复后占位消失，回到「还没有评论，来抢沙发。」
+  2. **后台批量与筛选** ✅：关键词「E2E-C3」把 5 条筛成「共 3 条评论」；批量隐藏后库内 3 条 `status=hidden`、`hidden_at` 有值、公开接口 0 条；批量恢复后 3 条回到 `visible`、`hidden_at` 清空；批量彻底删除弹出「危险操作」确认框，确认后提示「已彻底删除 3 条」，列表降至「共 0 条评论」，公开接口仍 0 条。
+  3. **错误 TOTP 锁定** ✅：启用 2FA 并完成 TOTP 激活后，密码登录返回 `{twoFactorRedirect:true,twoFactorMethods:['totp']}`；同一挑战内连续错 5 次 → `400 TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE` 并作废 two-factor cookie；再次登录继续错 5 次后库内 `failedVerificationCount=10`、`lockedUntil` 为 15 分钟后，后续校验统一返回 `429 ACCOUNT_TEMPORARILY_LOCKED`（`better-auth` 默认 `maxFailedAttempts:10`、`durationSeconds:900`，项目未覆盖该配置）。
+  4. **回复邮件真实送达** ✅：按真实账号 `XgI3g7mrWP4DB8KACWOxgS1fCvtxyi57` 身份插入父评论，测试账号回复后接口 201、`reply_to` 为 `X2ISPANDA`；用户确认 `254716908@qq.com` 收到「【LrcShare】有人回复了你的评论」邮件。
+- 清理与复核（单事务）：删除测试账号评论 2 行、`auth_two_factor` 1 行、`auth_account` 1 行、`auth_user` 1 行、`auth_email_verification_link` 1 行、`auth_rate_limit` 1 键；复核后 `public.comments=0`、`identity.auth_two_factor=0`、`identity.auth_user` 仅剩真实账号 `XgI3g7mrWP4DB8KACWOxgS1fCvtxyi57`（`254716908@qq.com`、已验证、2FA 关闭）、会话 2 条（真实账号既有）、短链 2 条（历史真实记录）。临时巡检/执行脚本与快照文件均放在 `%TEMP%` 并已删除。
+- 过程瑕疵：第一次批量彻底删除时表格筛选刷新存在竞态，选中集合包含了刚插入的 C4 测试父子评论，导致这组数据被提前删除；邮件在回复创建时已发出，不影响送达结论。
+- 遗留 / 下一步：账号页关闭“回复邮件通知”开关后的行为仍未实测；未 commit/push。
+
+### 2026-12-22（续 7） · 主站内容同步到 v4 测试库（P1 前置）
+
+- 目的：主站 2026-12-21 新增了贡献者与作品，先让 v4 测试库与主站内容口径一致，再做 P1 归属决策审计。
+- 方向与边界：**主站只读**（`.env.backup.local` 的 service role 走 REST 分页拉取），**只写 v4 的 `public` 内容表**；`identity` schema 完全未触碰。
+- 同步表与结果（upsert 全量 + 删除主站已不存在的行；`music_shares` 的生成列 `norm_title`/`norm_artist` 由库自动计算，写入时显式排除）：
+
+  | 表 | 同步前 v4 | 同步后 v4 | 主站 | 删除的 v4 独有行 |
+  | --- | --- | --- | --- | --- |
+  | artists | 481 | 480 | 480 | `art_v4`（人工测试行） |
+  | albums | 355 | 353 | 353 | `22b07c42…`、`048af269…` |
+  | contributors | 46 | 43 | 43 | `2068d10c…`(aaaaach243196)、`3493fa72…`(好名字)、`674761fe…`(goodname) |
+  | songs | 779 | 779 | 779 | — |
+  | lyric_versions | 791 | 791 | 791 | — |
+  | submissions | 148 | 144 | 144 | `9609b0e9…`、`5d6d4c7f…`、`507b63f7…`、`cb46603b…`（历史测试残留） |
+  | music_shares | 4 | 2 | 2 | `2fb13aac…`、`455cb7ad…`（历史测试残留） |
+
+- 新增入库（主站 2026-12-21 创建）：贡献者「欧某挺宅」`57a2381e-a4ef-47f6-bd2d-7a9a232697ad`、歌曲「广场」`7c5e9220-af11-4b92-970b-9e55fe89d425`、版本 `lv_356bef2dbf88`（source=`user`）。
+- 复核：`songs`/`lyric_versions` 的 `contributor_id`、`songs.album_id`、`lyric_versions.song_id` 孤儿引用均为 **0**；`submissions.dangling_account_id` 由 4 降为 **0**；`music_shares` 悬空归属清零。
+- 重跑 `sql/36` 后新口径：43 位贡献者 = **18 有邮箱待邀请** + **25 无邮箱无账号**；显式绑定 0、冲突 0、共享邮箱冲突 0（合并行已随同步删除）；`songs` 779（766 有旧归属 / 13 归 NULL）、`lyric_versions` 791（774 有旧归属 / 13 不可追溯 + 4 外部源保持 NULL）；`submissions` 144（0 账号归属）、`music_shares` 2（0 账号归属）。
+- 遗留：`identity.contributor_account_map` 中仍有 3 条指向已删除贡献者的 stale 行（`2068d10c…`/`3493fa72…`/`674761fe…`），待确认后清理；「欧某挺宅」缺少 map 行（`missing_map_row`），待授权方案确定后再补。
+- 执行脚本与审计输出均放在 `%TEMP%`（`p1-diff.mjs`、`p1-missing.mjs`、`p1-sync.mjs`、`v4-run.mjs`、`p1-audit*.json` 等），完成后删除。
+
+### 2026-12-22（续 8） · P1 预建 43 个贡献者账号并绑定映射（v4 测试库）
+
+- 决策口径（用户确认）：**全部 43 位贡献者都预建账号并绑定**，走「预建 + 邀请激活」路径，为最终退役 `public.contributors` 做准备；本轮不发送任何邀请邮件。
+- 执行内容（单事务，仅写 `identity` schema，主站只读）：
+  - `auth_user` 插入 43 行：`id` = 贡献者 id（作品归属天然沿用）、`name`/`image`/`bio`/`public_bio`/`contact_value`/`public_contact`/`tags`/`is_owner` 取自 `public.contributors`，`show_in_contributors=true`、`contributor_legacy_id` = 贡献者 id、`status='invited'`、`emailVerified=false`；
+  - 邮箱：18 位用其联系邮箱，25 位用 `<贡献者id>@legacy.invalid` 占位（不可收信）；
+  - **不创建 `auth_account` 密码凭证**，因此预建账号无法登录；
+  - 重建 `identity.contributor_account_map` 43 行，`matched_auth_user_id` = 自身账号 id、`reviewed_at=now()`，并清掉此前 3 条 stale 行。
+- 复核：`auth_user` 共 44 行（43 invited + 1 个既有真实账号），占位邮箱 25、真实邮箱 18、`contributor_legacy_id` 43；`auth_account` 仅 1 条（既有真实账号）；`contributor_account_map` 43 行全部 matched + reviewed。
+- 登录验证：占位邮箱账号与真实邮箱预建账号用任意密码登录均返回 `401 INVALID_EMAIL_OR_PASSWORD`，`/api/auth/get-session` 为 `null`；未激活账号即使拿到会话也会被 [`router/index.ts`](./src/router/index.ts#L109-L122) 拦到 `/verify-email`。
+- 前台验证：`https://v4.lrcshare.com/contributors` 正常渲染 43 位贡献者（含 X2ISPANDA），贡献者页与作品归属未受影响。
+- 后续（未执行）：邀请链接用现有后台能力按需生成（[`invite-store.mjs`](./netlify/functions/_lib/invite-store.mjs#L91-L118)，仅 `status='invited'` 可激活，受邀人在邀请页填真实邮箱收验证码并自设密码）；「退役 `public.contributors`」需要外键改指向账号、贡献者页切换数据源、旧 id 重定向、映射表归档四步，待单独出方案。
+
+### 2026-12-22（续 9） · P1 邀请激活链路端到端验证（v4 线上）
+
+- 为避免污染真实贡献者，临时插入测试数据 `cb_invite_test`（`public.contributors` + `auth_user`(invited,占位邮箱) + `contributor_account_map`），验证后整体删除。
+- 管理员接口 [`admin-accounts.mjs`](./netlify/functions/admin-accounts.mjs#L98-L202) `action='invite-create'` 生成链接（同时把误生成的 MJQ 邀请 `invite-revoke` 作废）：`/invite?token=…`，有效期 30 天。
+- 邀请页实测：显示「激活贡献者账号」「你好，邀请流程测试。请填写真实邮箱并设置登录密码。」，含昵称/真实邮箱/验证码/密码/确认密码，**不泄露 `@legacy.invalid` 占位邮箱**；「发送验证码」进入 60 秒倒计时，验证码邮件正常到达。
+- 激活结果：提交验证码 + 密码后跳转 `/account/profile` 并提示「贡献者账号已激活，当前已自动登录」「邀请链接为一次性链接，激活后已失效」。
+- 库内复核：`status=active`、`emailVerified=true`、`email` 由占位改为真实邮箱、`activated_at` 有值；`auth_account` 生成 1 条 credential 且有密码；`auth_invite_token.used_at` 已写入。
+- 登录复核：`sign-out` 后 `sign-in/email` 返回 200 且 `emailVerified=true`；`/account/profile` 正常进入、未被重定向到 `/verify-email`、页面显示真实邮箱。
+- 清理：删除 `auth_invite_email_code`、`auth_invite_token`、`auth_session`、`auth_account`、`contributor_account_map`、`auth_user`、`public.contributors` 中的 `cb_invite_test` 相关行；复核 `contributors=43`、`auth_user=44`、`auth_account=1`、`auth_invite_email_code=0`、`map_rows=43`。
+- **发现的问题（未修复）**：`/contributor/<id>` 是 SSG 预渲染路由，v4 当前部署产物构建于同步之前，因此**主站新增贡献者「欧某挺宅」(57a2381e…) 与临时贡献者的贡献者页均返回 404**；需重新构建并部署 v4（或为贡献者页加运行时兜底渲染）才能访问。此问题与邀请链路无关，属于发布新鲜度问题。
+
+### 2026-12-22（续 10） · 退役 `public.contributors`、完全接入账号体系（v4 测试库已执行）
+
+- 方案文档：[`.trae/documents/contributors-account-retirement-plan.md`](./.trae/documents/contributors-account-retirement-plan.md)；用户裁定四条：① 去掉四表外键（不建跨 schema 外键，避免热备 `DROP SCHEMA public` 恢复失败）；② 不存在「无账号投稿人」（投稿强制 `requireVerifiedUser`，`submission-create.mjs:37`）；③ 不再提供账号合并；④ 丢弃 `contributors.location`。
+- **SQL（均已在 v4 测试库执行并输出校验）**：
+  - [`sql/39-account-directory-columns.sql`](./sql/39-account-directory-columns.sql)：`identity.auth_user` 加 `sort`、`avatar_backup` 并从旧表回填 43 个账号；逐字段 diff 0 行（置顶 1、有备份头像 1）。
+  - [`sql/40-public-contributor-functions.sql`](./sql/40-public-contributor-functions.sql)：新增 `get_public_contributors` / `get_public_contributor` / `get_public_contributor_profiles` / `get_public_contributor_options`（`SECURITY DEFINER`，`REVOKE PUBLIC` 后只授予 `anon, authenticated`）；与旧 `get_top_contributors` 逐行 diff **0 行**，匿名 REST 实测 43 行。
+  - [`sql/41-contributor-id-foreign-keys.sql`](./sql/41-contributor-id-foreign-keys.sql)：摘除 `songs` / `lyric_versions` / `submissions` / `music_shares` 的 `contributor_id` 外键（列与数据保留），新增 `audit_contributor_orphans()`；四表孤儿全 0。
+  - [`sql/42-archive-contributors.sql`](./sql/42-archive-contributors.sql)：删除旧表触发器 `contributors_delete_music_shares`、函数 `tg_delete_music_shares_on_contributor_del` / `admin_merge_contributors` / `get_top_contributors`；旧表改名 `contributors_retired_20261222`，映射表改名 `identity.contributor_account_map_archived_20261222`（30 天后人工 DROP）。
+- **代码切读**：[`api.ts`](./src/lib/api.ts) 去掉 `contributors(...)` 嵌入与降级查表，改 RPC；`getContributors` 走账号目录、新增 `getContributorOptions`（下拉框全量，遵守红线）；`getContributorWorks` 删除按名字模糊匹配 `submissions` 的死代码（anon 对其无 SELECT 权限）；[`lyricLines.ts`](./src/lib/lyricLines.ts) 作者名改批量 RPC；[`vite.config.ts`](./vite.config.ts) SSG 路径改 RPC；四个下拉框组件改用 `ContributorOption` 类型。
+- **写入通道**：[`admin-accounts.mjs`](./netlify/functions/admin-accounts.mjs) 新增 `profile-update` / `profile-clear` / `contact-emails`（管理员白名单，含旧键「邮箱」兼容），`legacy-list` 改读 `identity.auth_user`，`invite-create` / `invite-revoke` 改为按账号 ID；`validateContact` 抽到 [`_lib/contact-value.mjs`](./netlify/functions/_lib/contact-value.mjs) 与资料页共用。审核四路逻辑改为「关联用旧 `contributor_id`、新投稿用 `submitter_account_id`、都不存在保持 NULL」，**不再新建任何资料行**；后台「贡献者管理」页与合并入口下线（路由、菜单、`adminApi.mergeContributors` 一并移除）。
+- **验证**：`npm run type-check` 退出码 0；`npm run build -- --mode v4` 预渲染 779 歌曲 / 469 艺术家 / 353 专辑 / **43 贡献者** / 4 文章；本地 `vite preview` 浏览器实测——名单页 42 张卡（1 位纯「歌曲分享」账号按既有展示位规则过滤）、贡献者详情页作品列表正常、歌曲分享卡显示分享者昵称、歌曲页「歌词贡献」作者可点击、控制台零 error，REST/RPC 全部 200。
+- **未完成（待部署 v4 后验证）**：`profile-update` / `profile-clear` / `contact-emails` 与 `invite-create` 新入参属于 Netlify 函数，本地预览无法调用；需部署 v4 后跑一次审核通过/资料更新/邀请生成回归。`db/schema.sql` 仍是旧快照（含 `contributors` 与四表外键），待归档观察期结束后重新导出。
+
