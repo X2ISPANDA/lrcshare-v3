@@ -1,5 +1,5 @@
 <template>
-  <main class="max-w-3xl mx-auto px-4 py-8">
+  <div class="max-w-3xl mx-auto">
     <div class="bg-white rounded-2xl shadow-sm p-8">
       <h1 class="text-3xl font-bold text-gray-800 mb-2">📝 投稿歌词</h1>
       <p class="text-gray-500 mb-4">提交你的歌词作品，管理员审核通过后将发布到网站</p>
@@ -299,7 +299,7 @@
         </div>
       </div>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -317,6 +317,8 @@ import BatchSubmitPanel from '@/components/submit/BatchSubmitPanel.vue'
 import VersionSubmitPanel from '@/components/submit/VersionSubmitPanel.vue'
 import SubmitterIdentityPanel, { type SubmitterIdentity } from '@/components/contributor/SubmitterIdentityPanel.vue'
 import type { AlbumWithArtists } from '@/lib/types'
+
+defineOptions({ name: 'SubmitView' })
 
 useHead({ title: '投稿歌词 - LrcShare' })
 
@@ -579,9 +581,9 @@ async function handleSubmit() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
     // 新投稿通知站长（fire-and-forget：邮件失败不影响投稿结果）
     notifyAdminNewSubmission(name, songData.title)
-  } catch (err) {
+  } catch (err: any) {
     console.error(err)
-    ElMessage.error('网络错误，请稍后重试')
+    ElMessage.error(err?.message || '网络错误，请稍后重试')
   } finally {
     submitting.value = false
   }
@@ -631,9 +633,9 @@ async function handleProfileSubmit() {
     submittedType.value = 'profile'
     window.scrollTo({ top: 0, behavior: 'smooth' })
     notifyAdminNewSubmission(sc.name, '资料更新')
-  } catch (err) {
+  } catch (err: any) {
     console.error(err)
-    ElMessage.error('网络错误，请稍后重试')
+    ElMessage.error(err?.message || '网络错误，请稍后重试')
   } finally {
     submitting.value = false
   }

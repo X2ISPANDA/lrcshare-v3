@@ -3,12 +3,14 @@
     <AppNavbar />
     <main class="flex-1">
       <router-view v-slot="{ Component }">
-        <!-- key=route.path：同路由不同参数（如 /artist/A → /artist/B）强制重建组件，
-             否则 Vue Router 复用实例、setup 不重跑，URL 变了页面不跳（搜索弹框踩坑）。
-             用 path 而非 fullPath：query 变化（tab 状态持久化）不重建页面 -->
-        <component :is="Component" :key="route.path" />
+        <!-- 普通页面以 route.path 为 key：同路由不同参数强制重建，query 变化不重建。
+             用户中心统一使用 /account，确保嵌套标签切换时外壳与 KeepAlive 不被销毁。 -->
+        <component :is="Component" :key="viewKey" />
       </router-view>
     </main>
+    <div v-if="showComments" class="max-w-6xl mx-auto w-full px-3 sm:px-6 pb-8">
+      <CommentThread />
+    </div>
     <AppFooter />
     <SearchOverlay />
     <ImgPreview />
@@ -18,7 +20,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { buildAttribution } from '@/lib/clipboard'
 import { useMusicPlayerStore } from '@/stores/musicPlayer'
@@ -27,9 +29,21 @@ import AppFooter from '@/components/layout/AppFooter.vue'
 import SearchOverlay from '@/components/layout/SearchOverlay.vue'
 import ImgPreview from '@/components/layout/ImgPreview.vue'
 import MusicPlayerDock from '@/components/music/player/MusicPlayerDock.vue'
+import CommentThread from '@/components/comments/CommentThread.vue'
+import { NEW_COMMENTS_ENABLED } from '@/lib/comments'
 
 const route = useRoute()
 const musicPlayer = useMusicPlayerStore()
+const showComments = computed(() => {
+  if (!NEW_COMMENTS_ENABLED) return false
+  const path = route.path
+  if (path === '/404' || path.startsWith('/account') || path.startsWith('/admin')) return false
+  if (['/login', '/register', '/forgot-password', '/reset-password', '/verify-email'].includes(path)) return false
+  if (path.startsWith('/r/') || path.startsWith('/v/')) return false
+  return !!route.name && route.name !== 'not-found'
+})
+// 用户中心使用嵌套路由：切换标签必须复用 AccountLayout，否则 KeepAlive 会随外壳一起销毁。
+const viewKey = computed(() => route.path.startsWith('/account/') ? '/account' : route.path)
 
 /** 前台选中文本复制（Ctrl+C / 右键复制）统一追加来源署名；
  *  输入框 / 文本域 / 可编辑区内的复制跳过（避免污染密码、表单内容）；

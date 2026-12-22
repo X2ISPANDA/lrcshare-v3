@@ -130,7 +130,7 @@
           <button class="flex-1 py-4 font-medium tab-btn" :class="activeTab === 'text' ? 'tab-active' : 'tab-inactive'" @click="switchLyricsTab('text')">📖 文本歌词</button>
           <button class="flex-1 py-4 font-medium tab-btn" :class="activeTab === 'lrc' ? 'tab-active' : 'tab-inactive'" @click="switchLyricsTab('lrc')">⏱️ LRC 歌词</button>
           <button v-if="ttmlVersions.length" class="flex-1 py-4 font-medium tab-btn" :class="activeTab === 'ttml' ? 'tab-active' : 'tab-inactive'" @click="switchLyricsTab('ttml')">🎼 TTML</button>
-          <button class="px-3 sm:px-4 text-xs text-gray-400 hover:text-pink-600 whitespace-nowrap border-l border-gray-100 transition-colors cursor-pointer" @click="versionDialogOpen = true">＋ 补充版本</button>
+          <button class="px-3 sm:px-4 text-xs text-gray-400 hover:text-pink-600 whitespace-nowrap border-l border-gray-100 transition-colors cursor-pointer" @click="openVersionDialog">＋ 补充版本</button>
         </div>
         <div class="p-6 md:p-8">
           <!-- 文本歌词（三层：1.人工美化文本 lyrics_text → 2.TTML 结构化渲染 → 3.LRC 提取纯文本） -->
@@ -373,8 +373,8 @@
         </div>
       </div>
 
-      <!-- 评论（Twikoo，仅客户端初始化） -->
-      <div class="bg-white rounded-2xl shadow-sm p-6">
+      <!-- 新评论开启时由 DefaultLayout 统一挂载；关闭时保留原 Twikoo 作为回退。 -->
+      <div v-if="!NEW_COMMENTS_ENABLED" class="bg-white rounded-2xl shadow-sm p-6">
         <h3 class="text-xl font-bold mb-4">💬 评论</h3>
         <TwikooComment :path="`/song/${songId}`" />
       </div>
@@ -408,6 +408,7 @@ import { ElMessage } from 'element-plus'
 import 'element-plus/es/components/message/style/css'
 import { useElementVisibility } from '@vueuse/core'
 import { api } from '@/lib/api'
+import { NEW_COMMENTS_ENABLED } from '@/lib/comments'
 import { mdToHtml } from '@/lib/markdown'
 import { useSSGData } from '@/composables/useSSGData'
 import { TIP_ICONS } from '@/lib/constants'
@@ -440,6 +441,7 @@ import CreditLinks from '@/components/song/CreditLinks.vue'
 import VersionSubmitPanel from '@/components/submit/VersionSubmitPanel.vue'
 import type { Artist, Contributor, Song, SongWithNames } from '@/lib/types'
 import { escapeHtml } from '@/lib/highlight'
+import { useUserAuth } from '@/composables/useUserAuth'
 
 const route = useRoute()
 const router = useRouter()
@@ -692,9 +694,14 @@ function backToVideo() {
   videoSlotRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener('message', onYtMessage)
   window.addEventListener('blur', onWinBlur)
+  // 从登录/验证页返回时继续刚才的“补充版本”操作。
+  if (route.query.version === '1') {
+    if (!accountReady.value) await initAccount()
+    if (accountUser.value?.emailVerified) versionDialogOpen.value = true
+  }
 })
 onBeforeUnmount(() => {
   window.removeEventListener('message', onYtMessage)
@@ -1178,8 +1185,27 @@ function copyCurrentTtml() {
 
 // ============ 操作 ============
 const showReward = ref(false)
-/** 补充歌词版本弹框（投稿进审核队列） */
+/** 补充歌词版本弹框（投稿进审核队列）；打开前完成账号检查，避免填写后才被拦截。 */
 const versionDialogOpen = ref(false)
+const { user: accountUser, ready: accountReady, init: initAccount } = useUserAuth()
+
+async function openVersionDialog() {
+  if (!accountReady.value) await initAccount()
+  const returnTo = router.resolve({
+    path: route.path,
+    query: { ...route.query, version: '1' },
+  }).fullPath
+  if (!accountUser.value) {
+    await router.push({ name: 'login', query: { redirect: returnTo } })
+    return
+  }
+  if (!accountUser.value.emailVerified) {
+    // 账号中心已整体要求验证，直接去公开的验证引导页，并保留歌曲页作为验证后返回目标。
+    await router.push({ name: 'verify-email', query: { redirect: returnTo } })
+    return
+  }
+  versionDialogOpen.value = true
+}
 
 function shareSong() {
   copyText(window.location.href).then(() => ElMessage.success('链接已复制到剪贴板！'))

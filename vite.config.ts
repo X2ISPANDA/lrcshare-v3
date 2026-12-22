@@ -65,6 +65,10 @@ export default defineConfig(({ mode }) => {
       }),
     ],
     resolve: {
+      // 防止 SSG 入口与异步路由把 Vue/Pinia/Vue Router 解析成多个模块实例。
+      // Windows 下 D:/ 与 d:/ 两种模块 ID 曾让 vite-ssg 和业务组件各持有一份
+      // injection symbol，生产水合时分别报读取 '_s' / 'path' 失败。
+      dedupe: ['vue', 'pinia', 'vue-router'],
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },
@@ -84,11 +88,22 @@ export default defineConfig(({ mode }) => {
     },
     // vite-ssg：动态路由实体清单（构建时执行）。
     // paths 含未解析的路由模式（如 song/:id）与空串，需过滤后与实体页合并；
-    // /admin 为纯 SPA 管理后台，排除预渲染。
+    // /admin 与账号相关页面为纯 SPA，排除预渲染，避免固化加载态或私有状态。
     // 站内开发文档（/docs/:slug）：slug 构建期从 sql/ 目录的 md 文件名派生，不依赖数据库。
     ssgOptions: {
       includedRoutes: async paths => [
-        ...paths.filter(p => p && !p.includes(':') && !p.startsWith('/admin')),
+        ...paths.filter(p => {
+          if (!p) return false
+          // vite-ssg 对 '/' 的子路由可能返回 'login'、'account/submit'（无前导斜杠），
+          // 必须先归一化，否则 startsWith('/login') 等排除规则不会命中。
+          const path = p.startsWith('/') ? p : `/${p}`
+          return !path.includes(':') && !path.startsWith('/admin')
+            && path !== '/submit' && path !== '/music-share/submit'
+            && !path.startsWith('/login') && !path.startsWith('/register')
+            && !path.startsWith('/forgot-password') && !path.startsWith('/reset-password')
+            && !path.startsWith('/r/') && !path.startsWith('/verify-email')
+            && path !== '/invite' && !path.startsWith('/account')
+        }),
         ...readdirSync(fileURLToPath(new URL('./sql', import.meta.url)))
           .filter(f => f.endsWith('.md'))
           .map(f => `/docs/${f.replace(/\.md$/, '')}`),

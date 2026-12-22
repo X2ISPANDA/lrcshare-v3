@@ -149,7 +149,8 @@ GitHub Pages（lrcshare.com）◄── GitHub Actions：push 到 main 即构建
 - **前台主站**：构建流程见 [.github/workflows/deploy.yml](.github/workflows/deploy.yml)，需在 Actions Secrets 配置 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` / `VITE_MAIL_BASE` / `VITE_IMAGE_BACKUP_URL`；数据库新增内容最迟 6 小时随定时重建上线
 - **开放 API**：源码 [cloudflare/open-api.js](cloudflare/open-api.js)，在 `cloudflare/` 目录执行 `wrangler deploy`（共享模块经 esbuild 打包），密钥用 `wrangler secret put` 配置
 - **API 文档站**：Cloudflare Pages，构建命令 `npm run docs:build`，输出 `docs/.vitepress/dist`
-- **Netlify 函数站**：独立站点仅部署函数（[netlify.toml](netlify.toml)），需配置 `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` 及 SMTP 变量
+- **Netlify 函数站**：现有生产站点仅部署函数（[netlify.toml](netlify.toml)），需配置 `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` 及 SMTP 变量
+- **v4 账号测试环境（开发中）**：独立 Netlify Site 以 `feature/user-auth-submissions` 为生产分支，构建完整 `dist` 并绑定 `v4.lrcshare.com`；使用独立 Supabase v4 测试库与 Neon 认证库，不能配置成主库或每小时 truncate 的热备库。认证相关变量见 [.env.v4.example](.env.v4.example)，Neon 表结构为 `sql/29-better-auth-neon.sql`，投稿归属与 anon INSERT 收紧为 `sql/28-user-submission-ownership.sql`；生产切换需另行验证和批准
 - **图片灾备转存（阿里云 FC）**：源码 [cloud-fn/image-backup/](cloud-fn/image-backup/)，Node.js 18+ HTTP 触发器，需配置 `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `OSS_REGION` / `OSS_BUCKET` / `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`；FC 每月 100 万次调用免费
 - **数据库变更**：迁移脚本存于 `sql/`，一律单事务、幂等（`IF NOT EXISTS` / `CREATE OR REPLACE` / 先 DROP 再建）；RPC 显式声明列清单、显式 REVOKE anon 执行权
 

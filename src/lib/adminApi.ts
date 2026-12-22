@@ -421,6 +421,30 @@ export const adminApi = {
     return data
   },
 
+  /** 批量读取当前投稿涉及的 Better Auth 账号展示信息；仅 Supabase 管理员可调用。 */
+  async getSubmissionAccounts(ids: string[]): Promise<Record<string, { name: string; email: string; emailVerified: boolean }>> {
+    const accountIds = [...new Set(ids.filter(Boolean))]
+    if (!accountIds.length) return {}
+    const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
+    const { data: { session } } = await supabase.auth.getSession()
+    if (!session?.access_token) throw new Error('管理员登录已失效')
+    const res = await fetch(`${base}/api/admin/auth-users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ ids: accountIds }),
+    })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok || !json.success) throw new Error(json.error || '读取投稿账号失败')
+    return Object.fromEntries((json.data?.users || []).map((user: any) => [user.id, {
+      name: user.name,
+      email: user.email,
+      emailVerified: !!user.emailVerified,
+    }]))
+  },
+
   /**
    * 生成 API Key：返回 { key, hash, prefix }。
    * 明文 key 只在生成时返回一次（前端显示 + 复制），库内只存 SHA-256 hash。

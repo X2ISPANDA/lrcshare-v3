@@ -16,11 +16,18 @@
       @sort-change="$emit('sort-change', $event)"
     >
       <slot />
+      <template #empty>
+        <slot name="empty">
+          <span class="text-sm text-gray-400">暂无数据</span>
+        </slot>
+      </template>
     </el-table>
   </div>
 
   <div v-if="loading" class="md:hidden py-10 text-center text-gray-400 text-sm">加载中...</div>
-  <div v-else-if="!data.length" class="md:hidden py-10 text-center text-gray-400 text-sm">暂无数据</div>
+  <div v-else-if="!data.length" class="md:hidden py-10 text-center text-gray-400 text-sm">
+    <slot name="empty">暂无数据</slot>
+  </div>
   <div v-else class="md:hidden space-y-3">
     <div
       v-for="(row, i) in data"

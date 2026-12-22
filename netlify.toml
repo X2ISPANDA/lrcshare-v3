@@ -14,6 +14,87 @@
   directory = "netlify/functions"
   node_bundler = "esbuild"
 
+# v4 独立站点以 feature/user-auth-submissions 为生产分支：
+# 只有该分支构建完整 Vue SSG 并发布 dist；main 仍使用上方“仅函数站点”配置。
+# VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY / VITE_MAIL_BASE 等在 v4 Site 后台配置。
+[context."feature/user-auth-submissions"]
+  command = "npm ci && npm run build"
+  publish = "dist"
+
+# 普通用户认证与个人投稿（Better Auth + Neon；仅 v4/新账号环境启用）
+# 专用重置端点必须放在 /api/auth/* 通配规则之前，否则会被 Better Auth 接管。
+[[redirects]]
+  from = "/api/auth/reset-password-short"
+  to = "/.netlify/functions/password-reset-short"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/auth/*"
+  to = "/.netlify/functions/auth/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/admin/auth-users"
+  to = "/.netlify/functions/admin-auth-users"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/comments"
+  to = "/.netlify/functions/comments"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/admin/comments"
+  to = "/.netlify/functions/admin-comments"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/admin/accounts"
+  to = "/.netlify/functions/admin-accounts"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/account/submissions"
+  to = "/.netlify/functions/account-submissions"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/account/profile"
+  to = "/.netlify/functions/account-profile"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/account/email/change"
+  to = "/.netlify/functions/account-email-change"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/submissions/create"
+  to = "/.netlify/functions/submission-create"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/email-link/verify"
+  to = "/.netlify/functions/email-link-verify"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/invite/accept"
+  to = "/.netlify/functions/invite-accept"
+  status = 200
+  force = true
+
 # /api/mailer → function（与前端 callMailServer('/api/mailer') 对应）
 [[redirects]]
   from = "/api/mailer"

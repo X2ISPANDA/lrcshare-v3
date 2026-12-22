@@ -13,7 +13,7 @@
       <div class="flex justify-between items-center px-5 py-3">
         <span class="text-sm text-gray-500">共 {{ displayCount }} 条投稿（批量按批合并）</span>
         <div v-if="tab === 'pending'" class="flex gap-2">
-          <el-button v-if="!selected.length" size="small" type="success" plain @click="openBatchReviewAll">批量审核全部待审核</el-button>
+          <el-button v-if="!selected.length" size="small" type="success" plain @click="openBatchReviewAll">批量审核</el-button>
           <template v-else>
             <el-button size="small" type="success" plain @click="openBatchReview">批量审核 ({{ selected.length }})</el-button>
             <el-button size="small" type="danger" plain @click="batchReject">批量拒绝</el-button>
@@ -24,8 +24,13 @@
 
       <AdminTable :data="pagedDisplay" :loading="loading" row-key="__key" @selection-change="onSelectionChange">
         <el-table-column type="selection" width="45" />
-        <el-table-column label="提交人" width="110" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.row.user_name }}</template>
+        <el-table-column label="提交人 / 账号" width="150" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div>{{ row.row.user_name }}</div>
+            <div v-if="accountLabel(row.row)" class="text-xs text-gray-400">{{ accountLabel(row.row) }}</div>
+            <div v-else-if="row.row.submitter_account_id" class="text-xs text-gray-400">账号信息不可用</div>
+            <div v-else class="text-xs text-gray-300">历史投稿</div>
+          </template>
         </el-table-column>
         <el-table-column label="歌曲名" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">
@@ -649,6 +654,7 @@ const tabs = [
 ]
 
 const submissions = ref<any[]>([])
+const accountMap = ref<Record<string, { name: string; email: string; emailVerified: boolean }>>({})
 const artists = ref<Artist[]>([])
 const albums = ref<{ id: string; name: string; year?: number | null; cover?: string | null; description?: string | null; artist_ids?: string[] | null }[]>([])
 const ui = useUiStore()
@@ -759,6 +765,12 @@ async function load() {
       adminApi.getAll<any>('album_contributors'),
     ])
     submissions.value = subs
+    const accountIds = subs.map(row => row.submitter_account_id).filter(Boolean)
+    if (accountIds.length) {
+      try { accountMap.value = await adminApi.getSubmissionAccounts(accountIds) } catch { accountMap.value = {} }
+    } else {
+      accountMap.value = {}
+    }
     artists.value = arts
     // 中间表 → 专辑池装饰 artist_ids（下游沿用旧字段名）
     const acMap = new Map<string, string[]>()
@@ -777,6 +789,12 @@ async function load() {
   }
 }
 onMounted(load)
+
+function accountLabel(row: any) {
+  const account = accountMap.value[row.submitter_account_id]
+  if (!account) return ''
+  return account.email || account.name || '已关联账号'
+}
 
 function clearSelection() {
   tableRef.value?.clearSelection()
@@ -937,8 +955,14 @@ function normalizeSubmission(row: any): any {
     edited.versions = vers.map(v => ({ lang: v.lang, kind: v.kind, lrc: rowsToLrcText(v.rows, 'enhanced') }))
   }
   for (const f of ARTIST_FIELDS) {
+    // 兼容旧投稿/测试数据中的字符串数组；真实表单提交的是 { id, name } 对象。
+    edited[f.key] = edited[f.key]
+      .filter(Boolean)
+      .map((item: any) => typeof item === 'string'
+        ? { id: null, name: item.trim() }
+        : item)
+      .filter((item: any) => item && typeof item === 'object' && String(item.name || '').trim())
     edited[f.key].forEach((item: any) => {
-      if (!item) return
       // _new 标记投稿时无 ID 的待创建艺术家（输入 ID 后仍保留在待创建清单）
       if (!item.id) item._new = true
       if (item.is_show === undefined) item.is_show = true

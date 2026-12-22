@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import { submitThroughUserApi } from './userApi'
 import type {
   Album,
   AlbumWithArtists,
@@ -493,24 +494,18 @@ export const api = {
     /** 批次内投稿总数（与 batch_id 一起冗余存于批内每行） */
     batch_size?: number | null
   }): Promise<null> {
-    const { error } = await supabase.from('submissions').insert([
-      {
-        id: crypto.randomUUID(),
-        user_name: payload.submitter_name || '匿名',
-        contact_value: payload.contact_value || {},
-        submitter_public_contact: !!payload.submitter_public_contact,
-        contributor_id: payload.contributor_id || null,
-        submitter_request_update: !!payload.submitter_request_update,
-        submitter_request_clear: !!payload.submitter_request_clear,
-        submitter_bio: payload.submitter_bio,
-        song_data: payload.song_data,
-        status: 'pending',
-        created_at: new Date().toISOString(),
-        batch_id: payload.batch_id || null,
-        batch_size: payload.batch_size ?? null,
-      },
-    ])
-    if (error) throw error
+    await submitThroughUserApi('lyric', {
+      user_name: payload.submitter_name || '匿名',
+      contact_value: payload.contact_value || {},
+      submitter_public_contact: !!payload.submitter_public_contact,
+      contributor_id: payload.contributor_id || null,
+      submitter_request_update: !!payload.submitter_request_update,
+      submitter_request_clear: !!payload.submitter_request_clear,
+      submitter_bio: payload.submitter_bio,
+      song_data: payload.song_data,
+      batch_id: payload.batch_id || null,
+      batch_size: payload.batch_size ?? null,
+    })
     return null
   },
 
@@ -766,10 +761,9 @@ export const api = {
     return data as MusicShareDupHints
   },
 
-  /** 匿名投稿歌曲分享：显式列名，白名单必须与 SQL 的 anon GRANT INSERT(...) 一致 */
+  /** 登录用户投稿歌曲分享：账号、状态、ID 与创建时间由服务端生成 */
   async submitMusicShare(payload: MusicShareInsert): Promise<string> {
-    const row = {
-      id: payload.id || crypto.randomUUID(),
+    const result = await submitThroughUserApi('music_share', {
       platform: payload.platform,
       media_type: payload.media_type,
       platform_id: payload.platform_id,
@@ -777,26 +771,19 @@ export const api = {
       title: payload.title,
       artist: payload.artist || null,
       cover_url: payload.cover_url || null,
-      // 专辑曲目快照（单曲 null）；同样在 SQL 的 anon INSERT 白名单内
       tracks: payload.tracks || null,
       reason: payload.reason || null,
       is_own_work: !!payload.is_own_work,
       contributor_id: payload.contributor_id || null,
       submitter_name: payload.submitter_name,
       submitter_contact: payload.submitter_contact || {},
-      // 投稿人公开联系方式意愿（SQL 16 号迁移已把该列加入 anon INSERT 白名单）
       submitter_public_contact: !!payload.submitter_public_contact,
       user_email: payload.user_email || null,
-      // 借歌曲投稿更新/清空资料 + 简介快照（SQL 17 号迁移已把三列加入 anon INSERT 白名单）
       submitter_request_update: !!payload.submitter_request_update,
       submitter_request_clear: !!payload.submitter_request_clear,
       submitter_bio: payload.submitter_bio || null,
-      // 注意：status 不在 anon INSERT 白名单中，由数据库默认值 'pending' 与 RLS WITH CHECK 兜底
-      created_at: payload.created_at || new Date().toISOString(),
-    }
-    const { error } = await supabase.from('music_shares').insert([row])
-    if (error) throw error
-    return row.id
+    })
+    return result.id
   },
 
   /**

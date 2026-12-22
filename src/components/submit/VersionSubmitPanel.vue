@@ -398,7 +398,7 @@ async function handleSubmit() {
     emit('submitted')
   } catch (e: any) {
     console.error(e)
-    ElMessage.error('网络错误，请稍后重试')
+    ElMessage.error(e?.message || '网络错误，请稍后重试')
   } finally {
     submitting.value = false
   }

@@ -101,8 +101,13 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="提交人" width="110" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.submitter_name }}</template>
+        <el-table-column label="提交人 / 账号" width="150" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div>{{ row.submitter_name }}</div>
+            <div v-if="accountLabel(row)" class="text-xs text-gray-400">{{ accountLabel(row) }}</div>
+            <div v-else-if="row.submitter_account_id" class="text-xs text-gray-400">账号信息不可用</div>
+            <div v-else class="text-xs text-gray-300">历史投稿</div>
+          </template>
         </el-table-column>
         <el-table-column v-if="tab === 'approved'" label="置顶" width="60" align="center">
           <template #default="{ row }">{{ row.sort > 0 ? row.sort : '—' }}</template>
@@ -426,6 +431,7 @@ const tabs: { key: MusicShareStatus | 'all'; label: string }[] = [
 ]
 const tab = ref<MusicShareStatus | 'all'>('pending')
 const list = ref<MusicShare[]>([])
+const accountMap = ref<Record<string, { name: string; email: string; emailVerified: boolean }>>({})
 const contributors = ref<Contributor[]>([])
 const loading = ref(false)
 const page = ref(1)
@@ -449,6 +455,12 @@ async function load() {
       adminApi.getAll<Contributor>('contributors', { order: 'name' }),
     ])
     list.value = shares
+    const accountIds = shares.map(row => (row as any).submitter_account_id).filter(Boolean)
+    if (accountIds.length) {
+      try { accountMap.value = await adminApi.getSubmissionAccounts(accountIds) } catch { accountMap.value = {} }
+    } else {
+      accountMap.value = {}
+    }
     contributors.value = contribs
   } catch (e: any) {
     ElMessage.error('加载失败：' + e.message)
@@ -457,6 +469,12 @@ async function load() {
   }
 }
 onMounted(load)
+
+function accountLabel(row: any) {
+  const account = accountMap.value[row.submitter_account_id]
+  if (!account) return ''
+  return account.email || account.name || '已关联账号'
+}
 
 // ============ 小工具 ============
 const formatTime = (t: string | null) => (t ? new Date(t).toLocaleString('zh-CN') : '')

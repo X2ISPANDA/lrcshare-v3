@@ -287,7 +287,7 @@
 
           <!-- 全站还没有已通过分享 -->
           <div v-else-if="!picked" key="empty" class="flex-1 flex items-center justify-center text-sm text-gray-400 text-center py-8">
-            还没有人分享歌曲，<RouterLink to="/music-share/submit" class="text-pink-600 hover:underline">来做第一个 →</RouterLink>
+            还没有人分享歌曲，<RouterLink to="/account/music-share/submit" class="text-pink-600 hover:underline">来做第一个 →</RouterLink>
           </div>
 
           <div
@@ -384,7 +384,7 @@
                 </a>
                 <!-- 听众自荐入口：与「播放这首/支持正版」同行，直达歌曲分享投稿页（空态另有同款链接） -->
                 <RouterLink
-                  to="/music-share/submit"
+                  to="/account/music-share/submit"
                   class="rec-act rec-act--ghost gap-1.5 px-3 py-2"
                 >
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">

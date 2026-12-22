@@ -11,7 +11,7 @@
           </p>
         </div>
         <RouterLink
-          to="/music-share/submit"
+          to="/account/music-share/submit"
           class="inline-flex items-center gap-1 px-5 py-2.5 rounded-full text-white text-sm font-semibold bg-gradient-to-r from-pink-500 to-purple-500 hover:from-pink-600 hover:to-purple-600 shadow-sm whitespace-nowrap"
         >
           🎁 我要分享一首歌
@@ -107,7 +107,7 @@
         v-if="!loading"
         :shares="visibleList"
         :empty-text="ownShares.length ? '普通歌曲分享暂时为空，先听听上方创作者们的自荐吧' : '还没有人分享歌曲，来做第一个吧'"
-        empty-to="/music-share/submit"
+        empty-to="/account/music-share/submit"
         @play="play"
       />
       <!-- 骨架 -->

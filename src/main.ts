@@ -1,4 +1,5 @@
 import { ViteSSG } from 'vite-ssg'
+import { nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { ID_INJECTION_KEY, ZINDEX_INJECTION_KEY } from 'element-plus'
 import App from './App.vue'
@@ -27,10 +28,48 @@ export const createApp = ViteSSG(App, { routes }, async ({ app, router, initialS
   // 后台登录守卫（/admin/** 需 Supabase 会话，SSG 已排除后台页面）
   setupAdminGuard(router)
 
+  if (!import.meta.env.SSR) {
+    // 等首段路由组件完成更新后再揭示页面，避免看到 index.html 中预渲染的首页。
+    const revealRouteShell = () => document.documentElement.classList.remove('route-shell-pending')
+    const fallbackTimer = window.setTimeout(revealRouteShell, 8000)
+    router.afterEach(() => {
+      window.clearTimeout(fallbackTimer)
+      void nextTick(() => requestAnimationFrame(revealRouteShell))
+    })
+    router.onError(() => {
+      window.clearTimeout(fallbackTimer)
+      revealRouteShell()
+    })
+  }
+
   // 客户端导航：回到顶部。文档标题由各页面 useHead 统一管理（SSG 构建时同样生效）
   // 同路径仅 query 变化（如歌词页切 tab ?tab=lrc）保持滚动位置，避免弹回页首
   router.options.scrollBehavior = (to, from, savedPosition) => {
     if (savedPosition) return savedPosition
+    // 账号中心左侧菜单的「账号安全」锚点需避开 sticky 全局导航（实际头部约 56px）。
+    if (to.hash === '#security') {
+      const securitySection = document.getElementById('security')
+      if (securitySection) return { el: securitySection, top: 80 }
+
+      // 硬加载 /account/profile#security 时，异步路由组件可能尚未挂载；
+      // 在短时间内等待目标卡片出现，超时再回退到页面顶部。
+      return new Promise((resolve) => {
+        const startedAt = Date.now()
+        const checkSecuritySection = () => {
+          const target = document.getElementById('security')
+          if (target) {
+            resolve({ el: target, top: 80 })
+            return
+          }
+          if (Date.now() - startedAt >= 1500) {
+            resolve({ top: 0 })
+            return
+          }
+          window.setTimeout(checkSecuritySection, 50)
+        }
+        checkSecuritySection()
+      })
+    }
     if (to.path === from.path) return false
     return { top: 0 }
   }
