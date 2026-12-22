@@ -1,6 +1,6 @@
 -- =========================================================
 -- LrcShare public schema export
--- Generated at: 2026-12-22 08:14:52.037137+00
+-- Generated at: 2026-12-22 11:44:35.764782+00
 -- =========================================================
 
 SET check_function_bodies = false;
@@ -18,10 +18,13 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS vector;
 
 -- Sequences
+CREATE SEQUENCE album_contributors_id_seq;
+CREATE SEQUENCE song_contributors_id_seq;
+CREATE SEQUENCE song_lyric_doubts_id_seq;
 
 -- Tables
 CREATE TABLE album_contributors (
-  id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
+  id bigint DEFAULT nextval('album_contributors_id_seq'::regclass) NOT NULL,
   album_id text NOT NULL,
   artist_id text NOT NULL,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -98,7 +101,31 @@ CREATE TABLE banned_ips (
   PRIMARY KEY (id)
 );
 
-CREATE TABLE contributors (
+CREATE TABLE comment_likes (
+  comment_id uuid NOT NULL,
+  account_id text NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  PRIMARY KEY (comment_id, account_id)
+);
+
+CREATE TABLE comments (
+  id uuid DEFAULT gen_random_uuid() NOT NULL,
+  thread_path text NOT NULL,
+  parent_id uuid,
+  root_id uuid,
+  author_account_id text NOT NULL,
+  reply_to_account_id text,
+  content text NOT NULL,
+  status text DEFAULT 'visible'::text NOT NULL,
+  like_count integer DEFAULT 0 NOT NULL,
+  reply_count integer DEFAULT 0 NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  deleted_at timestamp with time zone,
+  hidden_at timestamp with time zone,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE contributors_retired_20261222 (
   id text NOT NULL,
   name text NOT NULL,
   avatar text DEFAULT ''::text,
@@ -202,6 +229,7 @@ CREATE TABLE music_shares (
   submitter_request_clear boolean DEFAULT false NOT NULL,
   submitter_bio text,
   cover_url_backup text,
+  submitter_account_id text,
   PRIMARY KEY (id)
 );
 
@@ -212,7 +240,7 @@ CREATE TABLE settings (
 );
 
 CREATE TABLE song_contributors (
-  id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
+  id bigint DEFAULT nextval('song_contributors_id_seq'::regclass) NOT NULL,
   song_id text NOT NULL,
   artist_id text NOT NULL,
   role text NOT NULL,
@@ -221,7 +249,7 @@ CREATE TABLE song_contributors (
 );
 
 CREATE TABLE song_lyric_doubts (
-  id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
+  id bigint DEFAULT nextval('song_lyric_doubts_id_seq'::regclass) NOT NULL,
   song_id text NOT NULL,
   line_no integer,
   raw_text text NOT NULL,
@@ -310,9 +338,9 @@ CREATE TABLE submissions (
   batch_id text,
   batch_size integer,
   published_refs jsonb,
+  submitter_account_id text,
   PRIMARY KEY (id)
 );
-
 
 -- Constraints (FK / Unique / Check)
 ALTER TABLE album_contributors ADD CONSTRAINT album_contributors_album_id_fkey FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE CASCADE;
@@ -325,6 +353,15 @@ ALTER TABLE articles ADD CONSTRAINT articles_status_chk CHECK ((status = ANY (AR
 ALTER TABLE articles ADD CONSTRAINT articles_slug_key UNIQUE (slug);
 ALTER TABLE banned_ips ADD CONSTRAINT banned_ips_ip_len_chk CHECK (((char_length(ip) >= 3) AND (char_length(ip) <= 64)));
 ALTER TABLE banned_ips ADD CONSTRAINT banned_ips_ip_key UNIQUE (ip);
+ALTER TABLE comment_likes ADD CONSTRAINT comment_likes_comment_id_fkey FOREIGN KEY (comment_id) REFERENCES comments(id) ON DELETE CASCADE;
+ALTER TABLE comments ADD CONSTRAINT comments_content_len_chk CHECK (((status = ANY (ARRAY['deleted'::text, 'hidden'::text])) OR ((char_length(btrim(content)) >= 1) AND (char_length(btrim(content)) <= 2000))));
+ALTER TABLE comments ADD CONSTRAINT comments_like_count_check CHECK ((like_count >= 0));
+ALTER TABLE comments ADD CONSTRAINT comments_reply_count_check CHECK ((reply_count >= 0));
+ALTER TABLE comments ADD CONSTRAINT comments_reply_shape_chk CHECK ((((parent_id IS NULL) AND (root_id IS NULL)) OR ((parent_id = root_id) AND (root_id IS NOT NULL)) OR ((parent_id IS NOT NULL) AND (root_id IS NOT NULL) AND (parent_id <> root_id))));
+ALTER TABLE comments ADD CONSTRAINT comments_status_check CHECK ((status = ANY (ARRAY['visible'::text, 'deleted'::text, 'hidden'::text])));
+ALTER TABLE comments ADD CONSTRAINT comments_thread_path_len_chk CHECK (((char_length(thread_path) >= 1) AND (char_length(thread_path) <= 500)));
+ALTER TABLE comments ADD CONSTRAINT comments_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES comments(id) ON DELETE SET NULL;
+ALTER TABLE comments ADD CONSTRAINT comments_root_id_fkey FOREIGN KEY (root_id) REFERENCES comments(id) ON DELETE CASCADE;
 ALTER TABLE friend_categories ADD CONSTRAINT friend_categories_name_key UNIQUE (name);
 ALTER TABLE friends ADD CONSTRAINT friends_extra_links_chk CHECK (((extra_links IS NULL) OR (jsonb_typeof(extra_links) = 'array'::text)));
 ALTER TABLE friends ADD CONSTRAINT friends_category_id_fkey FOREIGN KEY (category_id) REFERENCES friend_categories(id) ON DELETE SET NULL;
@@ -334,7 +371,6 @@ ALTER TABLE lyric_versions ADD CONSTRAINT lyric_versions_check2 CHECK (((source 
 ALTER TABLE lyric_versions ADD CONSTRAINT lyric_versions_format_check CHECK ((format = ANY (ARRAY['lrc'::text, 'enhanced'::text, 'ttml'::text])));
 ALTER TABLE lyric_versions ADD CONSTRAINT lyric_versions_source_check CHECK ((source = ANY (ARRAY['user'::text, 'ttml-hub'::text])));
 ALTER TABLE lyric_versions ADD CONSTRAINT lyric_versions_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'published'::text, 'rejected'::text, 'withdrawn'::text])));
-ALTER TABLE lyric_versions ADD CONSTRAINT lyric_versions_contributor_id_fkey FOREIGN KEY (contributor_id) REFERENCES contributors(id) ON DELETE SET NULL;
 ALTER TABLE lyric_versions ADD CONSTRAINT lyric_versions_song_id_fkey FOREIGN KEY (song_id) REFERENCES songs(id) ON DELETE CASCADE;
 ALTER TABLE music_shares ADD CONSTRAINT music_shares_approved_owner_chk CHECK (((status <> 'approved'::text) OR (contributor_id IS NOT NULL)));
 ALTER TABLE music_shares ADD CONSTRAINT music_shares_media_type_chk CHECK ((media_type = ANY (ARRAY['song'::text, 'album'::text])));
@@ -343,7 +379,6 @@ ALTER TABLE music_shares ADD CONSTRAINT music_shares_reason_len_chk CHECK (((cha
 ALTER TABLE music_shares ADD CONSTRAINT music_shares_sort_chk CHECK ((sort >= 0));
 ALTER TABLE music_shares ADD CONSTRAINT music_shares_source_url_chk CHECK ((source_url ~ '^https://'::text));
 ALTER TABLE music_shares ADD CONSTRAINT music_shares_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text])));
-ALTER TABLE music_shares ADD CONSTRAINT music_shares_contributor_id_fkey FOREIGN KEY (contributor_id) REFERENCES contributors(id) ON DELETE SET NULL;
 ALTER TABLE song_contributors ADD CONSTRAINT song_contributors_role_check CHECK ((role = ANY (ARRAY['singer'::text, 'lyricist'::text, 'composer'::text, 'arranger'::text])));
 ALTER TABLE song_contributors ADD CONSTRAINT song_contributors_artist_id_fkey FOREIGN KEY (artist_id) REFERENCES artists(id) ON DELETE RESTRICT;
 ALTER TABLE song_contributors ADD CONSTRAINT song_contributors_song_id_fkey FOREIGN KEY (song_id) REFERENCES songs(id) ON DELETE CASCADE;
@@ -361,9 +396,7 @@ ALTER TABLE song_secrets ADD CONSTRAINT song_secrets_song_id_fkey FOREIGN KEY (s
 ALTER TABLE songs ADD CONSTRAINT songs_origin_check CHECK ((origin = ANY (ARRAY['user'::text, 'ttml-hub'::text])));
 ALTER TABLE songs ADD CONSTRAINT songs_status_chk CHECK ((status = ANY (ARRAY['published'::text, 'draft'::text])));
 ALTER TABLE songs ADD CONSTRAINT songs_album_id_fkey FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE SET NULL;
-ALTER TABLE songs ADD CONSTRAINT songs_contributor_id_fkey FOREIGN KEY (contributor_id) REFERENCES contributors(id) ON DELETE SET NULL;
 ALTER TABLE submissions ADD CONSTRAINT submissions_status_chk CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text, 'withdrawn'::text])));
-ALTER TABLE submissions ADD CONSTRAINT submissions_contributor_id_fkey FOREIGN KEY (contributor_id) REFERENCES contributors(id) ON DELETE SET NULL;
 
 -- Indexes
 CREATE INDEX idx_album_contributors_artist ON public.album_contributors USING btree (artist_id);
@@ -373,8 +406,13 @@ CREATE INDEX idx_articles_slug ON public.articles USING btree (slug);
 CREATE INDEX idx_articles_sort ON public.articles USING btree (sort, created_at DESC);
 CREATE INDEX idx_articles_status ON public.articles USING btree (status);
 CREATE INDEX idx_artists_name ON public.artists USING btree (name);
-CREATE INDEX idx_contributors_name ON public.contributors USING btree (name);
-CREATE INDEX idx_contributors_owner ON public.contributors USING btree (is_owner DESC);
+CREATE INDEX idx_comment_likes_account ON public.comment_likes USING btree (account_id, created_at DESC);
+CREATE INDEX idx_comments_admin_status_created ON public.comments USING btree (status, created_at DESC);
+CREATE INDEX idx_comments_author_created ON public.comments USING btree (author_account_id, created_at DESC);
+CREATE INDEX idx_comments_root_replies ON public.comments USING btree (root_id, status, created_at);
+CREATE INDEX idx_comments_thread_roots ON public.comments USING btree (thread_path, status, created_at DESC) WHERE (parent_id IS NULL);
+CREATE INDEX idx_contributors_name ON public.contributors_retired_20261222 USING btree (name);
+CREATE INDEX idx_contributors_owner ON public.contributors_retired_20261222 USING btree (is_owner DESC);
 CREATE INDEX idx_friend_categories_sort ON public.friend_categories USING btree (sort);
 CREATE INDEX idx_friends_category ON public.friends USING btree (category_id);
 CREATE INDEX idx_friends_sort ON public.friends USING btree (sort);
@@ -384,6 +422,7 @@ CREATE INDEX mail_logs_created_at_idx ON public.mail_logs USING btree (created_a
 CREATE INDEX idx_music_shares_page_sort ON public.music_shares USING btree (((sort = 0)), sort, approved_at DESC) WHERE (status = 'approved'::text);
 CREATE INDEX idx_music_shares_pinned_until ON public.music_shares USING btree (created_at DESC) WHERE ((status = 'approved'::text) AND (pinned_until IS NOT NULL));
 CREATE INDEX idx_music_shares_status_created ON public.music_shares USING btree (status, created_at DESC);
+CREATE INDEX idx_music_shares_submitter_account_created ON public.music_shares USING btree (submitter_account_id, created_at DESC) WHERE (submitter_account_id IS NOT NULL);
 CREATE INDEX idx_song_contributors_artist ON public.song_contributors USING btree (artist_id, role);
 CREATE INDEX idx_song_contributors_song ON public.song_contributors USING btree (song_id);
 CREATE INDEX idx_lyric_doubts_open ON public.song_lyric_doubts USING btree (resolved, created_at);
@@ -399,12 +438,13 @@ CREATE INDEX idx_sponsors_amount ON public.sponsors USING btree (amount DESC);
 CREATE INDEX idx_sponsors_datatime ON public.sponsors USING btree (datatime DESC);
 CREATE INDEX idx_submissions_batch_id ON public.submissions USING btree (batch_id) WHERE (batch_id IS NOT NULL);
 CREATE INDEX idx_submissions_status ON public.submissions USING btree (status);
+CREATE INDEX idx_submissions_submitter_account_created ON public.submissions USING btree (submitter_account_id, created_at DESC) WHERE (submitter_account_id IS NOT NULL);
 
 -- Comments
 COMMENT ON TABLE albums IS '专辑表：存储音乐专辑信息';
 COMMENT ON TABLE articles IS '文章表：站长逼逼/教程/喜报/公告';
 COMMENT ON TABLE artists IS '艺术家表：存储歌手、作词人、作曲人、编曲人信息';
-COMMENT ON TABLE contributors IS '贡献者表：存储歌词提交者、设计师等贡献者信息';
+COMMENT ON TABLE contributors_retired_20261222 IS '贡献者表：存储歌词提交者、设计师等贡献者信息';
 COMMENT ON TABLE friend_categories IS '友链分类表';
 COMMENT ON TABLE friends IS '友链表';
 COMMENT ON TABLE music_shares IS '歌曲分享：用户投稿的单曲/专辑分享（网易云/YouTube/SoundCloud 三家统一播放器），审核制';
@@ -448,19 +488,19 @@ COMMENT ON COLUMN artists.urls IS '社交链接（JSONB，key为平台中文名�
 COMMENT ON COLUMN artists.initial IS '人工覆盖的拼音首字母（A-Z 或 #），空则前端自动计算';
 COMMENT ON COLUMN artists.avatar_backup IS '头像阿里云 OSS 备份地址（灾备切换列，空值回退 avatar）';
 COMMENT ON COLUMN artists.bg_image_backup IS '详情背景图阿里云 OSS 备份地址（灾备切换列，空值回退 bg_image）';
-COMMENT ON COLUMN contributors.id IS '贡献者ID，如 ct_owner';
-COMMENT ON COLUMN contributors.name IS '贡献者名称/昵称';
-COMMENT ON COLUMN contributors.avatar IS '贡献者头像URL';
-COMMENT ON COLUMN contributors.bio IS '简介/贡献说明（如：歌词听写、LOGO设计等）';
-COMMENT ON COLUMN contributors.contact_value IS '联系方式值（JSONB，如 {"email":"a@b.com","qq":"123"}）';
-COMMENT ON COLUMN contributors.location IS '地区';
-COMMENT ON COLUMN contributors.tags IS '贡献类型标签数组，如 {歌词提交, LOGO设计}';
-COMMENT ON COLUMN contributors.is_owner IS '是否站长（true=站长，前端显示站长标签）';
-COMMENT ON COLUMN contributors.sort IS '排序权重（0=默认，越小越靠前）';
-COMMENT ON COLUMN contributors.public_contact IS '是否公开联系方式';
-COMMENT ON COLUMN contributors.public_bio IS '是否公开简介';
-COMMENT ON COLUMN contributors.created_at IS '创建时间';
-COMMENT ON COLUMN contributors.avatar_backup IS '头像阿里云 OSS 备份地址（灾备切换列，空值回退 avatar）';
+COMMENT ON COLUMN contributors_retired_20261222.id IS '贡献者ID，如 ct_owner';
+COMMENT ON COLUMN contributors_retired_20261222.name IS '贡献者名称/昵称';
+COMMENT ON COLUMN contributors_retired_20261222.avatar IS '贡献者头像URL';
+COMMENT ON COLUMN contributors_retired_20261222.bio IS '简介/贡献说明（如：歌词听写、LOGO设计等）';
+COMMENT ON COLUMN contributors_retired_20261222.contact_value IS '联系方式值（JSONB，如 {"email":"a@b.com","qq":"123"}）';
+COMMENT ON COLUMN contributors_retired_20261222.location IS '地区';
+COMMENT ON COLUMN contributors_retired_20261222.tags IS '贡献类型标签数组，如 {歌词提交, LOGO设计}';
+COMMENT ON COLUMN contributors_retired_20261222.is_owner IS '是否站长（true=站长，前端显示站长标签）';
+COMMENT ON COLUMN contributors_retired_20261222.sort IS '排序权重（0=默认，越小越靠前）';
+COMMENT ON COLUMN contributors_retired_20261222.public_contact IS '是否公开联系方式';
+COMMENT ON COLUMN contributors_retired_20261222.public_bio IS '是否公开简介';
+COMMENT ON COLUMN contributors_retired_20261222.created_at IS '创建时间';
+COMMENT ON COLUMN contributors_retired_20261222.avatar_backup IS '头像阿里云 OSS 备份地址（灾备切换列，空值回退 avatar）';
 COMMENT ON COLUMN friend_categories.id IS '分类ID，如 cat_tool';
 COMMENT ON COLUMN friend_categories.name IS '分类名称（唯一）';
 COMMENT ON COLUMN friend_categories.color IS '分类颜色（十六进制，用于前端展示）';
@@ -487,6 +527,7 @@ COMMENT ON COLUMN music_shares.submitter_public_contact IS '投稿人勾选的�
 COMMENT ON COLUMN music_shares.submitter_request_update IS '投稿人勾选「更新我的信息」：true=审核通过时用本次提交的邮箱/简介/联系方式/公开意愿全量覆盖该贡献者资料；仅当 contributor_id 指向已有贡献者时有意义';
 COMMENT ON COLUMN music_shares.submitter_bio IS '投稿快照：本次提交的简介文本。新建贡献者时写入 contributors.bio；勾选更新时一并覆盖；否则不影响已有资料';
 COMMENT ON COLUMN music_shares.cover_url_backup IS '平台封面阿里云 OSS 备份地址（灾备切换列，空值回退 cover_url；匿名投稿不可写此列）';
+COMMENT ON COLUMN music_shares.submitter_account_id IS 'Better Auth 用户 ID（Neon）；NULL=历史/未关联投稿，不等同于 contributor_id';
 COMMENT ON COLUMN settings.key IS '设置项键名，如 hidden_unlock_code';
 COMMENT ON COLUMN settings.value IS '设置项值';
 COMMENT ON COLUMN songs.id IS '歌曲ID，如 s_zhoujielun_001';
@@ -520,174 +561,9 @@ COMMENT ON COLUMN submissions.submitter_bio IS '投稿者简介（新建/更新�
 COMMENT ON COLUMN submissions.batch_id IS '批次 ID（UUID）：同一次批量投稿共用；单曲投稿为 NULL';
 COMMENT ON COLUMN submissions.batch_size IS '批次内投稿总数（冗余存于批内每行）';
 COMMENT ON COLUMN submissions.published_refs IS '发布产物：{song_id, album_id, artist_ids[], contributor_id}——发布链新建的实体 ID，删除已通过投稿时按引用检查级联回收';
+COMMENT ON COLUMN submissions.submitter_account_id IS 'Better Auth 用户 ID（Neon）；NULL=历史/未关联投稿，不等同于 contributor_id';
 
 -- Functions
-CREATE OR REPLACE FUNCTION public.admin_merge_contributors(p_source text, p_target text, p_profile jsonb)
- RETURNS jsonb
- LANGUAGE plpgsql
-AS $function$
-declare
-  v_source_name  text;
-  v_target_name  text;
-  v_final_name   text;
-  v_avatar       text;
-  v_bio          text;
-  v_public_bio   boolean;
-  v_contact      jsonb;
-  v_public_contact boolean;
-  v_tags         text[];
-  v_sort         int;
-  v_songs        int;   -- 转移的歌曲行数
-  v_versions     int;   -- 转移的歌词版本行数
-  v_submissions  int;   -- 转移的投稿行数
-  v_music_shares int;   -- 转移的歌曲分享行数（全部状态：pending/approved/rejected）
-  v_cnt          int;
-  r              record;
-begin
-  -- ===== 守卫 1：入参合法性 =====
-  if p_source is null or btrim(p_source) = ''
-     or p_target is null or btrim(p_target) = '' then
-    raise exception '源账号与目标账号 id 均不能为空';
-  end if;
-  if p_source = p_target then
-    raise exception '源账号与目标账号不能是同一账号';
-  end if;
-  if p_profile is null then
-    raise exception '资料参数 p_profile 不能为空（需含 8 个字段的最终值）';
-  end if;
-
-  -- ===== 守卫 2：两个账号必须都存在 =====
-  select name into v_source_name from public.contributors where id = p_source;
-  if not found then
-    raise exception '源贡献者 % 不存在，中止（整体回滚）', p_source;
-  end if;
-  select name into v_target_name from public.contributors where id = p_target;
-  if not found then
-    raise exception '目标贡献者 % 不存在，中止（整体回滚）', p_target;
-  end if;
-
-  -- ===== 守卫 3：p_profile 八个键必须齐全且类型正确 =====
-  v_final_name := nullif(btrim(p_profile ->> 'name'), '');
-  if v_final_name is null then
-    raise exception 'p_profile.name 缺失或为空';
-  end if;
-
-  if not (p_profile ? 'avatar') or jsonb_typeof(p_profile -> 'avatar') not in ('string', 'null') then
-    raise exception 'p_profile.avatar 缺失或类型错误（需文本或 null）';
-  end if;
-  if not (p_profile ? 'bio') or jsonb_typeof(p_profile -> 'bio') not in ('string', 'null') then
-    raise exception 'p_profile.bio 缺失或类型错误（需文本或 null）';
-  end if;
-  v_avatar := nullif(p_profile ->> 'avatar', '');
-  v_bio    := nullif(p_profile ->> 'bio', '');
-
-  if jsonb_typeof(p_profile -> 'public_bio') <> 'boolean' then
-    raise exception 'p_profile.public_bio 缺失或类型错误（需布尔）';
-  end if;
-  if jsonb_typeof(p_profile -> 'public_contact') <> 'boolean' then
-    raise exception 'p_profile.public_contact 缺失或类型错误（需布尔）';
-  end if;
-  v_public_bio     := (p_profile ->> 'public_bio')     = 'true';
-  v_public_contact := (p_profile ->> 'public_contact') = 'true';
-
-  if jsonb_typeof(p_profile -> 'contact_value') <> 'object' then
-    raise exception 'p_profile.contact_value 缺失或类型错误（需 jsonb 对象，允许 {}）';
-  end if;
-  v_contact := p_profile -> 'contact_value';
-
-  if jsonb_typeof(p_profile -> 'tags') <> 'array' then
-    raise exception 'p_profile.tags 缺失或类型错误（需文本数组，允许 []）';
-  end if;
-  if exists (
-    select 1 from jsonb_array_elements(p_profile -> 'tags') t
-    where jsonb_typeof(t) <> 'string'
-  ) then
-    raise exception 'p_profile.tags 含有非文本元素';
-  end if;
-  v_tags := array(select jsonb_array_elements_text(p_profile -> 'tags'));
-
-  if jsonb_typeof(p_profile -> 'sort') <> 'number' then
-    raise exception 'p_profile.sort 缺失或类型错误（需整数）';
-  end if;
-  v_sort := (p_profile ->> 'sort')::int;
-
-  -- ===== 守卫 4：兜底扫描已知四表之外的外键引用 =====
-  -- songs / lyric_versions / submissions / music_shares 四张已知表在下方显式处理
-  for r in
-    select nsp.nspname as schema_name,
-           con.relname as table_name,
-           att.attname as col_name
-    from pg_constraint c
-    join pg_class con on con.oid = c.conrelid
-    join pg_class fre on fre.oid = c.confrelid
-    join pg_namespace nsp on nsp.oid = con.relnamespace
-    join pg_attribute att on att.attrelid = con.oid and att.attnum = c.conkey[1]
-    where c.contype = 'f'
-      and nsp.nspname = 'public'
-      and fre.relname = 'contributors'
-      and con.relname not in ('songs', 'lyric_versions', 'submissions', 'music_shares')
-  loop
-    execute format('select count(*) from %I.%I where %I = %L',
-                   r.schema_name, r.table_name, r.col_name, p_source)
-      into v_cnt;
-    if v_cnt > 0 then
-      raise exception 'Schema % 表 % 列 % 尚有 % 行引用源贡献者（已知四表之外），中止回滚',
-        r.schema_name, r.table_name, r.col_name, v_cnt;
-    end if;
-  end loop;
-
-  -- ===== 变更 1：写保留账号资料（is_owner / created_at 不动） =====
-  update public.contributors
-     set name           = v_final_name,
-         avatar         = v_avatar,
-         bio            = v_bio,
-         public_bio     = v_public_bio,
-         contact_value  = v_contact,
-         public_contact = v_public_contact,
-         tags           = v_tags,
-         sort           = v_sort
-   where id = p_target;
-
-  -- ===== 变更 2：四张表引用置换 =====
-  update public.songs
-     set contributor_id = p_target
-   where contributor_id = p_source;
-  get diagnostics v_songs = row_count;
-
-  update public.lyric_versions
-     set contributor_id = p_target
-   where contributor_id = p_source;
-  get diagnostics v_versions = row_count;
-
-  update public.submissions
-     set contributor_id = p_target
-   where contributor_id = p_source;
-  get diagnostics v_submissions = row_count;
-
-  -- 歌曲分享：全部状态（pending/approved/rejected）整单转给保留账号；
-  -- 转走后下方 DELETE 源账号时，级联触发器对该账号删 0 行。
-  update public.music_shares
-     set contributor_id = p_target
-   where contributor_id = p_source;
-  get diagnostics v_music_shares = row_count;
-
-  -- ===== 变更 3：删除源账号本人（触发器会顺带清理其残留分享，预期 0 行） =====
-  delete from public.contributors where id = p_source;
-
-  return jsonb_build_object(
-    'source_id',         p_source,
-    'source_name',       v_source_name,
-    'target_id',         p_target,
-    'target_name_old',   v_target_name,
-    'target_name',       v_final_name,
-    'songs_moved',       v_songs,
-    'versions_moved',    v_versions,
-    'submissions_moved', v_submissions,
-    'music_shares_moved', v_music_shares
-  );
-end $function$
-;
-
 CREATE OR REPLACE FUNCTION public.admin_search_songs(p_q text)
  RETURNS SETOF songs
  LANGUAGE sql
@@ -733,6 +609,34 @@ CREATE OR REPLACE FUNCTION public.admin_search_songs_count(p_q text)
  STABLE
 AS $function$
   select count(*) from public.admin_search_songs(p_q)
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.audit_contributor_orphans()
+ RETURNS TABLE(table_name text, orphan_count bigint)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'identity'
+AS $function$
+  SELECT 'songs'::text, count(*)
+    FROM public.songs s
+   WHERE s.contributor_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM identity.auth_user u WHERE u.id = s.contributor_id)
+  UNION ALL
+  SELECT 'lyric_versions'::text, count(*)
+    FROM public.lyric_versions v
+   WHERE v.contributor_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM identity.auth_user u WHERE u.id = v.contributor_id)
+  UNION ALL
+  SELECT 'submissions'::text, count(*)
+    FROM public.submissions b
+   WHERE b.contributor_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM identity.auth_user u WHERE u.id = b.contributor_id)
+  UNION ALL
+  SELECT 'music_shares'::text, count(*)
+    FROM public.music_shares m
+   WHERE m.contributor_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM identity.auth_user u WHERE u.id = m.contributor_id)
 $function$
 ;
 
@@ -831,6 +735,171 @@ END;
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.comment_create(p_thread_path text, p_account_id text, p_content text, p_parent_id uuid DEFAULT NULL::uuid)
+ RETURNS comments
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_parent public.comments%ROWTYPE;
+  v_root_id uuid;
+  v_reply_to text;
+  v_row public.comments%ROWTYPE;
+BEGIN
+  IF p_account_id IS NULL OR btrim(p_account_id) = '' THEN
+    RAISE EXCEPTION '缺少评论账号';
+  END IF;
+  IF p_thread_path IS NULL OR char_length(p_thread_path) NOT BETWEEN 1 AND 500 THEN
+    RAISE EXCEPTION '评论路径无效';
+  END IF;
+  IF p_content IS NULL OR char_length(btrim(p_content)) NOT BETWEEN 1 AND 2000 THEN
+    RAISE EXCEPTION '评论内容需为 1–2000 字';
+  END IF;
+
+  IF p_parent_id IS NULL THEN
+    INSERT INTO public.comments (thread_path, author_account_id, content)
+    VALUES (p_thread_path, p_account_id, btrim(p_content))
+    RETURNING * INTO v_row;
+    RETURN v_row;
+  END IF;
+
+  SELECT * INTO v_parent
+    FROM public.comments
+   WHERE id = p_parent_id
+   FOR UPDATE;
+  IF NOT FOUND OR v_parent.status <> 'visible' THEN
+    RAISE EXCEPTION '要回复的评论不存在或已删除';
+  END IF;
+  IF v_parent.thread_path <> p_thread_path THEN
+    RAISE EXCEPTION '回复与当前页面不匹配';
+  END IF;
+
+  v_root_id := COALESCE(v_parent.root_id, v_parent.id);
+  v_reply_to := v_parent.author_account_id;
+
+  INSERT INTO public.comments (
+    thread_path, parent_id, root_id, author_account_id,
+    reply_to_account_id, content
+  ) VALUES (
+    p_thread_path, p_parent_id, v_root_id, p_account_id,
+    v_reply_to, btrim(p_content)
+  )
+  RETURNING * INTO v_row;
+
+  UPDATE public.comments
+     SET reply_count = reply_count + 1
+   WHERE id = v_root_id;
+
+  RETURN v_row;
+END $function$
+;
+
+CREATE OR REPLACE FUNCTION public.comment_moderate(p_comment_id uuid, p_action text, p_account_id text, p_is_admin boolean DEFAULT false)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_row public.comments%ROWTYPE;
+  v_root uuid;
+BEGIN
+  IF p_action NOT IN ('delete', 'hide', 'restore', 'purge') THEN
+    RAISE EXCEPTION '评论操作无效';
+  END IF;
+  IF p_action <> 'delete' AND NOT p_is_admin THEN
+    RAISE EXCEPTION '需要管理员权限';
+  END IF;
+
+  SELECT * INTO v_row FROM public.comments WHERE id = p_comment_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION '评论不存在'; END IF;
+  IF p_action = 'delete' AND NOT p_is_admin AND v_row.author_account_id <> p_account_id THEN
+    RAISE EXCEPTION '只能删除自己的评论';
+  END IF;
+
+  v_root := v_row.root_id;
+
+  IF p_action = 'delete' THEN
+    IF v_row.status = 'visible' AND v_root IS NOT NULL THEN
+      UPDATE public.comments SET reply_count = GREATEST(0, reply_count - 1) WHERE id = v_root;
+    END IF;
+    UPDATE public.comments
+       SET status = 'deleted', content = '', deleted_at = now()
+     WHERE id = p_comment_id;
+  ELSIF p_action = 'hide' THEN
+    IF v_row.status <> 'visible' THEN RAISE EXCEPTION '仅正常评论可隐藏'; END IF;
+    IF v_root IS NOT NULL THEN
+      UPDATE public.comments SET reply_count = GREATEST(0, reply_count - 1) WHERE id = v_root;
+    END IF;
+    UPDATE public.comments SET status = 'hidden', hidden_at = now() WHERE id = p_comment_id;
+  ELSIF p_action = 'restore' THEN
+    IF v_row.status <> 'hidden' THEN RAISE EXCEPTION '仅隐藏评论可恢复'; END IF;
+    IF v_root IS NOT NULL THEN
+      UPDATE public.comments SET reply_count = reply_count + 1 WHERE id = v_root;
+    END IF;
+    UPDATE public.comments SET status = 'visible', hidden_at = NULL WHERE id = p_comment_id;
+  ELSIF p_action = 'purge' THEN
+    IF v_row.status = 'visible' AND v_root IS NOT NULL THEN
+      UPDATE public.comments SET reply_count = GREATEST(0, reply_count - 1) WHERE id = v_root;
+    END IF;
+    -- 删除中间回复时保留其下回复：先把直接子回复上移到主楼层，
+    -- 避免 parent_id ON DELETE SET NULL 后违反 replies 的 root/parent 形状约束。
+    -- 删除主评论时 v_root 为 NULL，其子回复会随 root_id ON DELETE CASCADE 一起清理。
+    IF v_root IS NOT NULL THEN
+      UPDATE public.comments
+         SET parent_id = v_root
+       WHERE parent_id = p_comment_id;
+    END IF;
+    DELETE FROM public.comments WHERE id = p_comment_id;
+  END IF;
+
+  RETURN jsonb_build_object('success', true, 'action', p_action, 'id', p_comment_id);
+END $function$
+;
+
+CREATE OR REPLACE FUNCTION public.comment_toggle_like(p_comment_id uuid, p_account_id text, p_liked boolean)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_count integer;
+  v_changed boolean := false;
+BEGIN
+  IF p_account_id IS NULL OR btrim(p_account_id) = '' THEN
+    RAISE EXCEPTION '缺少点赞账号';
+  END IF;
+
+  SELECT like_count INTO v_count
+    FROM public.comments
+   WHERE id = p_comment_id AND status = 'visible'
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION '评论不存在或不可点赞';
+  END IF;
+
+  IF p_liked THEN
+    INSERT INTO public.comment_likes (comment_id, account_id)
+    VALUES (p_comment_id, p_account_id)
+    ON CONFLICT (comment_id, account_id) DO NOTHING;
+    GET DIAGNOSTICS v_changed = ROW_COUNT;
+    IF v_changed THEN
+      v_count := v_count + 1;
+      UPDATE public.comments SET like_count = v_count WHERE id = p_comment_id;
+    END IF;
+  ELSE
+    DELETE FROM public.comment_likes
+     WHERE comment_id = p_comment_id AND account_id = p_account_id;
+    GET DIAGNOSTICS v_changed = ROW_COUNT;
+    IF v_changed THEN
+      v_count := GREATEST(0, v_count - 1);
+      UPDATE public.comments SET like_count = v_count WHERE id = p_comment_id;
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object('liked', p_liked, 'like_count', v_count);
+END $function$
+;
+
 CREATE OR REPLACE FUNCTION public.get_active_api_key_hashes()
  RETURNS text[]
  LANGUAGE sql
@@ -893,6 +962,120 @@ AS $function$
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.get_public_contributor(p_id text)
+ RETURNS TABLE(id text, name text, avatar text, avatar_backup text, bio text, public_bio boolean, contact_value text, public_contact boolean, is_owner boolean, created_at timestamp with time zone, sort integer, tags text[], song_count integer)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'identity'
+AS $function$
+  SELECT u.id,
+         u.name,
+         u.image AS avatar,
+         u.avatar_backup,
+         COALESCE(u.bio, '') AS bio,
+         u.public_bio,
+         CASE WHEN u.public_contact THEN u.contact_value::text ELSE NULL END AS contact_value,
+         u.public_contact,
+         u.is_owner,
+         u."createdAt" AS created_at,
+         u.sort,
+         u.tags,
+         (SELECT count(*)::integer
+            FROM public.songs s
+           WHERE s.status = 'published'
+             AND s.contributor_id = u.id) AS song_count
+    FROM identity.auth_user u
+   WHERE u.id = p_id
+     AND u.status <> 'disabled'
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.get_public_contributor_options()
+ RETURNS TABLE(id text, name text, avatar text, avatar_backup text, tags text[], is_owner boolean)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'identity'
+AS $function$
+  SELECT u.id, u.name, u.image AS avatar, u.avatar_backup, u.tags, u.is_owner
+    FROM identity.auth_user u
+   WHERE u.status <> 'disabled'
+   ORDER BY CASE WHEN u.is_owner THEN 0 ELSE 1 END,
+            u."createdAt" ASC
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.get_public_contributor_profiles(ids text[])
+ RETURNS TABLE(id text, name text, avatar text, avatar_backup text, tags text[], public_contact boolean, contact_value text)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'identity'
+AS $function$
+  SELECT u.id,
+         u.name,
+         u.image AS avatar,
+         u.avatar_backup,
+         u.tags,
+         u.public_contact,
+         CASE WHEN u.public_contact THEN u.contact_value::text ELSE NULL END AS contact_value
+    FROM identity.auth_user u
+   WHERE u.id = ANY(COALESCE(ids, '{}'::text[]))
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.get_public_contributors(limit_count integer DEFAULT NULL::integer)
+ RETURNS TABLE(id text, name text, avatar text, avatar_backup text, bio text, public_bio boolean, contact_value text, public_contact boolean, is_owner boolean, created_at timestamp with time zone, sort integer, tags text[], song_count integer)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public', 'identity'
+AS $function$
+  WITH song_counts AS (
+    SELECT s.contributor_id AS account_id, count(*)::integer AS cnt
+      FROM public.songs s
+     WHERE s.status = 'published'
+       AND s.contributor_id IS NOT NULL
+     GROUP BY s.contributor_id
+  ),
+  share_counts AS (
+    SELECT m.contributor_id AS account_id, count(*)::integer AS cnt
+      FROM public.music_shares m
+     WHERE m.status = 'approved'
+       AND m.contributor_id IS NOT NULL
+     GROUP BY m.contributor_id
+  ),
+  version_counts AS (
+    SELECT v.contributor_id AS account_id, count(*)::integer AS cnt
+      FROM public.lyric_versions v
+     WHERE v.status = 'published'
+       AND v.contributor_id IS NOT NULL
+     GROUP BY v.contributor_id
+  )
+  SELECT u.id,
+         u.name,
+         u.image AS avatar,
+         u.avatar_backup,
+         COALESCE(u.bio, '') AS bio,
+         u.public_bio,
+         CASE WHEN u.public_contact THEN u.contact_value::text ELSE NULL END AS contact_value,
+         u.public_contact,
+         u.is_owner,
+         u."createdAt" AS created_at,
+         u.sort,
+         u.tags,
+         COALESCE(sc.cnt, 0) AS song_count
+    FROM identity.auth_user u
+    LEFT JOIN song_counts sc ON sc.account_id = u.id
+    LEFT JOIN share_counts sh ON sh.account_id = u.id
+    LEFT JOIN version_counts vc ON vc.account_id = u.id
+   WHERE u.status <> 'disabled'
+     AND (u.show_in_contributors OR COALESCE(sc.cnt, 0) > 0 OR COALESCE(sh.cnt, 0) > 0 OR COALESCE(vc.cnt, 0) > 0)
+   ORDER BY CASE WHEN u.sort > 0 THEN 0 ELSE 1 END,
+            CASE WHEN u.sort > 0 THEN u.sort END NULLS LAST,
+            COALESCE(sc.cnt, 0) DESC,
+            u."createdAt" ASC
+   LIMIT limit_count
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.get_top_artists(limit_count integer DEFAULT 6)
  RETURNS TABLE(id text, name text, sort integer, avatar text, avatar_backup text, types text[], disambiguation text, is_show boolean, aliases text[], song_count integer)
  LANGUAGE sql
@@ -916,33 +1099,6 @@ AS $function$
     coalesce(c.cnt, 0) desc,
     a.name asc
   limit coalesce(limit_count, 6)
-$function$
-;
-
-CREATE OR REPLACE FUNCTION public.get_top_contributors(limit_count integer DEFAULT 9)
- RETURNS TABLE(id text, name text, avatar text, avatar_backup text, bio text, public_bio boolean, contact_value text, public_contact boolean, is_owner boolean, created_at timestamp with time zone, sort integer, tags text[], song_count integer)
- LANGUAGE sql
- STABLE
-AS $function$
-  with contributor_counts as (
-    select contributor_id, count(*) as cnt
-    from songs
-    where status = 'published' and contributor_id is not null
-    group by contributor_id
-  )
-  select
-    c.id, c.name, c.avatar, c.avatar_backup, c.bio, c.public_bio,
-    case when c.public_contact then c.contact_value::text else null end,
-    c.public_contact, c.is_owner, c.created_at, c.sort, c.tags,
-    coalesce(cc.cnt, 0) as song_count
-  from contributors c
-  left join contributor_counts cc on cc.contributor_id = c.id
-  order by
-    case when c.sort > 0 then 0 else 1 end,
-    case when c.sort > 0 then c.sort end nulls last,
-    coalesce(cc.cnt, 0) desc,
-    c.created_at asc
-  limit limit_count
 $function$
 ;
 
@@ -1949,17 +2105,6 @@ AS $function$
 $function$
 ;
 
-CREATE OR REPLACE FUNCTION public.tg_delete_music_shares_on_contributor_del()
- RETURNS trigger
- LANGUAGE plpgsql
-AS $function$
-BEGIN
-  -- 歌曲分享属用户投稿内容，删账号即随账号一并删除（区别于歌词的 SET NULL 保留语义）
-  DELETE FROM public.music_shares WHERE contributor_id = OLD.id;
-  RETURN OLD;
-END $function$
-;
-
 CREATE OR REPLACE FUNCTION public.trg_lyric_versions_updated_at()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -2097,7 +2242,9 @@ ALTER TABLE api_keys ENABLE ROW LEVEL SECURITY;
 ALTER TABLE articles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE artists ENABLE ROW LEVEL SECURITY;
 ALTER TABLE banned_ips ENABLE ROW LEVEL SECURITY;
-ALTER TABLE contributors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE comment_likes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE comments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE contributors_retired_20261222 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE friend_categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE friends ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lyric_versions ENABLE ROW LEVEL SECURITY;
@@ -2136,10 +2283,10 @@ CREATE POLICY banned_ips_delete ON public.banned_ips AS PERMISSIVE FOR DELETE TO
 CREATE POLICY banned_ips_insert ON public.banned_ips AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
 CREATE POLICY banned_ips_select ON public.banned_ips AS PERMISSIVE FOR SELECT TO public USING (is_admin());
 CREATE POLICY banned_ips_update ON public.banned_ips AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
-CREATE POLICY "贡献者：所有人可读" ON public.contributors AS PERMISSIVE FOR SELECT TO public USING (true);
-CREATE POLICY "贡献者：管理员可写入" ON public.contributors AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
-CREATE POLICY "贡献者：管理员可删除" ON public.contributors AS PERMISSIVE FOR DELETE TO public USING (is_admin());
-CREATE POLICY "贡献者：管理员可更新" ON public.contributors AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
+CREATE POLICY "贡献者：所有人可读" ON public.contributors_retired_20261222 AS PERMISSIVE FOR SELECT TO public USING (true);
+CREATE POLICY "贡献者：管理员可写入" ON public.contributors_retired_20261222 AS PERMISSIVE FOR INSERT TO public WITH CHECK (is_admin());
+CREATE POLICY "贡献者：管理员可删除" ON public.contributors_retired_20261222 AS PERMISSIVE FOR DELETE TO public USING (is_admin());
+CREATE POLICY "贡献者：管理员可更新" ON public.contributors_retired_20261222 AS PERMISSIVE FOR UPDATE TO public USING (is_admin()) WITH CHECK (is_admin());
 CREATE POLICY "友链分类：所有人可读" ON public.friend_categories AS PERMISSIVE FOR SELECT TO public USING (true);
 CREATE POLICY "友链分类：管理员可写入" ON public.friend_categories AS PERMISSIVE FOR ALL TO public USING (is_admin()) WITH CHECK (is_admin());
 CREATE POLICY "友链：所有人可读" ON public.friends AS PERMISSIVE FOR SELECT TO public USING (true);
@@ -2188,7 +2335,6 @@ CREATE POLICY "投稿：管理员可查看所有" ON public.submissions AS PERMI
 CREATE TRIGGER trg_sst_album_contribs AFTER INSERT OR DELETE OR UPDATE OF album_id, artist_id ON public.album_contributors FOR EACH ROW EXECUTE FUNCTION trg_song_search_text();
 CREATE TRIGGER api_keys_set_updated_at BEFORE UPDATE ON public.api_keys FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 CREATE TRIGGER trg_sst_artists AFTER DELETE OR UPDATE OF name, aliases, is_show ON public.artists FOR EACH ROW EXECUTE FUNCTION trg_song_search_text();
-CREATE TRIGGER contributors_delete_music_shares BEFORE DELETE ON public.contributors FOR EACH ROW EXECUTE FUNCTION tg_delete_music_shares_on_contributor_del();
 CREATE TRIGGER trg_lyric_versions_updated_at BEFORE UPDATE ON public.lyric_versions FOR EACH ROW EXECUTE FUNCTION trg_lyric_versions_updated_at();
 CREATE TRIGGER trg_music_shares_updated_at BEFORE UPDATE ON public.music_shares FOR EACH ROW EXECUTE FUNCTION music_shares_set_updated_at();
 CREATE TRIGGER trg_sst_contribs AFTER INSERT OR DELETE OR UPDATE OF song_id, artist_id ON public.song_contributors FOR EACH ROW EXECUTE FUNCTION trg_song_search_text();

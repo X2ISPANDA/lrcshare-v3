@@ -2,7 +2,7 @@
 /**
  * 存量图片 OSS 备份回填脚本（一次性 / 可重复执行）
  *
- * 作用：把 7 张表 8 个图片列里已有的外链图片转存到阿里云 OSS，并把地址写回 *_backup 列。
+ * 作用：把 6 张表 7 个图片列里已有的外链图片转存到阿里云 OSS，并把地址写回 *_backup 列。
  * 新增/变更的图片由后台保存链路（adminApi → /api/image-backup）自动转存，
  * 本脚本负责补齐：存量历史数据、或保存时转存失败的遗留行。
  *
@@ -71,16 +71,66 @@ const TARGETS = [
   { table: 'music_shares', src: 'cover_url', backup: 'cover_url_backup' },
 ]
 
-function rest(path, options = {}) {
-  return fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...options,
-    headers: {
-      apikey: SERVICE_KEY,
-      Authorization: `Bearer ${SERVICE_KEY}`,
-      'Content-Type': 'application/json',
-      ...(options.headers || {}),
-    },
-  })
+// 请求容错（与 db-dump 同款）：最多 4 次（首次 + 3 次重试），单次 60 秒超时。
+// 只重试临时网络/网关故障；明确的 4xx（权限/SQL/参数）不重试。PATCH 幂等，重试安全。
+const REQUEST_TIMEOUT_MS = 60_000
+const MAX_RETRIES = 3
+const RETRY_DELAYS_MS = [1000, 2000, 4000]
+const RETRYABLE_NETWORK_PATTERN = /terminated|fetch failed|network\s*(?:error|failure)|socket hang up|other side closed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT)|ABORT_ERR|AbortError|timeout|timed out/i
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+// 网络异常的关键原因可能藏在 cause 链里，逐层读取后再判断是否可重试。
+function getErrorChain(error) {
+  const chain = []
+  const visited = new Set()
+  let current = error
+  while (current && typeof current === 'object' && !visited.has(current) && chain.length < 5) {
+    visited.add(current)
+    chain.push(current)
+    current = current.cause
+  }
+  return chain
+}
+
+function isRetryable(error, status) {
+  if (status === 408 || status === 425 || status === 429 || status >= 500) return true
+  // 已收到明确 HTTP 4xx 响应时，通常是权限、SQL 或参数问题，重试不会改变结果。
+  if (status > 0) return false
+  const text = getErrorChain(error)
+    .map(item => `${item.name || ''} ${item.message || ''} ${item.code || ''} ${item.details || ''}`)
+    .join(' ')
+  return RETRYABLE_NETWORK_PATTERN.test(text)
+}
+
+async function rest(path, options = {}) {
+  for (let attempt = 0; ; attempt++) {
+    let res
+    try {
+      res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+        ...options,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: {
+          apikey: SERVICE_KEY,
+          Authorization: `Bearer ${SERVICE_KEY}`,
+          'Content-Type': 'application/json',
+          ...(options.headers || {}),
+        },
+      })
+    } catch (error) {
+      if (attempt >= MAX_RETRIES || !isRetryable(error, 0)) throw error
+      const delay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS.at(-1)
+      console.warn(`   ⚠️ 请求临时故障，第 ${attempt + 1}/${MAX_RETRIES} 次重试（${delay}ms 后）：${error?.message || error}`)
+      await sleep(delay)
+      continue
+    }
+    if (res.ok || attempt >= MAX_RETRIES || !isRetryable(null, res.status)) return res
+    const delay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS.at(-1)
+    console.warn(`   ⚠️ HTTP ${res.status} 临时故障，第 ${attempt + 1}/${MAX_RETRIES} 次重试（${delay}ms 后）`)
+    await sleep(delay)
+  }
 }
 
 /** 分页拉取待回填行：主列非空 且 备份列为空，按 id 稳定翻页 */
