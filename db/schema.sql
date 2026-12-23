@@ -1,6 +1,6 @@
 -- =========================================================
 -- LrcShare public schema export
--- Generated at: 2026-12-22 11:44:35.764782+00
+-- Generated at: 2026-12-23 16:08:29.431231+00
 -- =========================================================
 
 SET check_function_bodies = false;
@@ -18,13 +18,10 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS vector;
 
 -- Sequences
-CREATE SEQUENCE album_contributors_id_seq;
-CREATE SEQUENCE song_contributors_id_seq;
-CREATE SEQUENCE song_lyric_doubts_id_seq;
 
 -- Tables
 CREATE TABLE album_contributors (
-  id bigint DEFAULT nextval('album_contributors_id_seq'::regclass) NOT NULL,
+  id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
   album_id text NOT NULL,
   artist_id text NOT NULL,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -240,7 +237,7 @@ CREATE TABLE settings (
 );
 
 CREATE TABLE song_contributors (
-  id bigint DEFAULT nextval('song_contributors_id_seq'::regclass) NOT NULL,
+  id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
   song_id text NOT NULL,
   artist_id text NOT NULL,
   role text NOT NULL,
@@ -249,7 +246,7 @@ CREATE TABLE song_contributors (
 );
 
 CREATE TABLE song_lyric_doubts (
-  id bigint DEFAULT nextval('song_lyric_doubts_id_seq'::regclass) NOT NULL,
+  id bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
   song_id text NOT NULL,
   line_no integer,
   raw_text text NOT NULL,
@@ -341,6 +338,7 @@ CREATE TABLE submissions (
   submitter_account_id text,
   PRIMARY KEY (id)
 );
+
 
 -- Constraints (FK / Unique / Check)
 ALTER TABLE album_contributors ADD CONSTRAINT album_contributors_album_id_fkey FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE CASCADE;
@@ -898,6 +896,249 @@ BEGIN
 
   RETURN jsonb_build_object('liked', p_liked, 'like_count', v_count);
 END $function$
+;
+
+CREATE OR REPLACE FUNCTION public.export_identity_schema()
+ RETURNS text
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog'
+AS $function$
+DECLARE
+  ddl text := '';
+  r record;
+  col record;
+  pk_cols text;
+BEGIN
+  IF to_regnamespace('identity') IS NULL THEN
+    RETURN '-- identity schema not present' || E'\n';
+  END IF;
+
+  ddl := ddl || '-- =========================================================' || E'\n';
+  ddl := ddl || '-- LrcShare identity schema export' || E'\n';
+  ddl := ddl || '-- Generated at: ' || now() || E'\n';
+  ddl := ddl || '-- =========================================================' || E'\n\n';
+  ddl := ddl || 'SET check_function_bodies = false;' || E'\n\n';
+  ddl := ddl || 'CREATE SCHEMA IF NOT EXISTS identity;' || E'\n';
+
+  -- ── 1. schema 授权：先收浏览器角色，再按实际 acl 回放 ─────
+  ddl := ddl || 'REVOKE ALL ON SCHEMA identity FROM PUBLIC, anon, authenticated;' || E'\n';
+  FOR r IN
+    SELECT (aclexplode(nspacl)).grantee AS grantee,
+           (aclexplode(nspacl)).privilege_type AS priv
+    FROM pg_namespace
+    WHERE nspname = 'identity'
+  LOOP
+    CONTINUE WHEN r.grantee = 0;
+    CONTINUE WHEN r.grantee = (SELECT oid FROM pg_roles WHERE rolname = current_user);
+    ddl := ddl || format('GRANT %s ON SCHEMA identity TO %I;', r.priv, pg_get_userbyid(r.grantee)) || E'\n';
+  END LOOP;
+  ddl := ddl || E'\n';
+
+  -- ── 2. 序列 ──────────────────────────────────────────────
+  ddl := ddl || '-- Sequences' || E'\n';
+  FOR r IN
+    SELECT c.relname AS seq_name
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'identity' AND c.relkind = 'S'
+    ORDER BY c.relname
+  LOOP
+    ddl := ddl || format('CREATE SEQUENCE identity.%I;', r.seq_name) || E'\n';
+  END LOOP;
+  ddl := ddl || 'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA identity TO service_role;' || E'\n\n';
+
+  -- ── 3. 表结构 ────────────────────────────────────────────
+  ddl := ddl || '-- Tables' || E'\n';
+  FOR r IN
+    SELECT c.relname AS table_name
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'identity' AND c.relkind = 'r'
+    ORDER BY c.relname
+  LOOP
+    ddl := ddl || 'CREATE TABLE identity.' || quote_ident(r.table_name) || ' (' || E'\n';
+
+    FOR col IN
+      SELECT
+        a.attname AS column_name,
+        format_type(a.atttypid, a.atttypmod) AS data_type,
+        a.attnotnull AS not_null,
+        a.attgenerated AS generated,
+        pg_get_expr(ad.adbin, ad.adrelid) AS default_expr
+      FROM pg_attribute a
+      LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+      WHERE a.attrelid = (SELECT oid FROM pg_class WHERE relname = r.table_name AND relnamespace = 'identity'::regnamespace)
+        AND a.attnum > 0
+        AND NOT a.attisdropped
+      ORDER BY a.attnum
+    LOOP
+      ddl := ddl || '  ' || quote_ident(col.column_name) || ' ' || col.data_type;
+      IF col.generated = 's' THEN
+        ddl := ddl || ' GENERATED ALWAYS AS (' || col.default_expr || ') STORED';
+      ELSIF col.default_expr IS NOT NULL THEN
+        ddl := ddl || ' DEFAULT ' || col.default_expr;
+      END IF;
+      IF col.not_null THEN
+        ddl := ddl || ' NOT NULL';
+      END IF;
+      ddl := ddl || ',' || E'\n';
+    END LOOP;
+
+    SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY x.n)
+      INTO pk_cols
+    FROM pg_constraint con
+    JOIN pg_class c ON c.oid = con.conrelid
+    JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS x(attnum, n) ON true
+    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = x.attnum
+    WHERE con.contype = 'p'
+      AND c.relname = r.table_name
+      AND c.relnamespace = 'identity'::regnamespace;
+
+    IF pk_cols IS NOT NULL THEN
+      ddl := ddl || '  PRIMARY KEY (' || pk_cols || ')' || E'\n';
+    ELSE
+      ddl := rtrim(ddl, E',\n') || E'\n';
+    END IF;
+
+    ddl := ddl || ');' || E'\n\n';
+  END LOOP;
+
+  -- ── 4. 约束（外键 / 唯一 / 检查，非主键）──────────────────
+  ddl := ddl || '-- Constraints (FK / Unique / Check)' || E'\n';
+  FOR r IN
+    SELECT
+      c.relname AS table_name,
+      con.conname AS constraint_name,
+      pg_get_constraintdef(con.oid) AS def
+    FROM pg_constraint con
+    JOIN pg_class c ON c.oid = con.conrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'identity'
+      AND con.contype IN ('f', 'u', 'c')
+      AND con.conname NOT LIKE 'pg_%'
+    ORDER BY c.relname, con.contype, con.conname
+  LOOP
+    ddl := ddl || format('ALTER TABLE identity.%I ADD CONSTRAINT %I %s;',
+      r.table_name, r.constraint_name, r.def) || E'\n';
+  END LOOP;
+  ddl := ddl || E'\n';
+
+  -- ── 5. 索引 ──────────────────────────────────────────────
+  ddl := ddl || '-- Indexes' || E'\n';
+  FOR r IN
+    SELECT pg_get_indexdef(idx.oid) AS def
+    FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_class c ON c.oid = i.indrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'identity'
+      AND NOT i.indisprimary
+      AND NOT i.indisunique
+      AND idx.relname NOT LIKE 'pg_%'
+    ORDER BY c.relname, idx.relname
+  LOOP
+    ddl := ddl || r.def || ';' || E'\n';
+  END LOOP;
+  ddl := ddl || E'\n';
+
+  -- ── 6. 表授权：先收浏览器角色，再按实际 acl 回放 ──────────
+  ddl := ddl || '-- Table grants' || E'\n';
+  FOR r IN
+    SELECT c.relname AS table_name, c.relacl AS acl
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'identity' AND c.relkind = 'r'
+    ORDER BY c.relname
+  LOOP
+    ddl := ddl || format('REVOKE ALL ON TABLE identity.%I FROM PUBLIC, anon, authenticated;', r.table_name) || E'\n';
+    IF r.acl IS NOT NULL THEN
+      FOR col IN
+        SELECT (aclexplode(r.acl)).grantee AS grantee,
+               (aclexplode(r.acl)).privilege_type AS priv,
+               (aclexplode(r.acl)).is_grantable AS grantable
+      LOOP
+        CONTINUE WHEN col.grantee = 0;
+        CONTINUE WHEN col.grantee = (SELECT oid FROM pg_roles WHERE rolname = current_user);
+        ddl := ddl || format('GRANT %s ON TABLE identity.%I TO %I%s;',
+          col.priv, r.table_name, pg_get_userbyid(col.grantee),
+          CASE WHEN col.grantable THEN ' WITH GRANT OPTION' ELSE '' END) || E'\n';
+      END LOOP;
+    END IF;
+  END LOOP;
+  ddl := ddl || E'\n';
+
+  -- ── 7. 函数 ──────────────────────────────────────────────
+  ddl := ddl || '-- Functions' || E'\n';
+  FOR r IN
+    SELECT p.oid
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'identity'
+      AND p.oid NOT IN (SELECT objid FROM pg_depend WHERE deptype = 'e')
+    ORDER BY p.proname, p.oid
+  LOOP
+    BEGIN
+      ddl := ddl || pg_get_functiondef(r.oid) || ';' || E'\n\n';
+    EXCEPTION WHEN OTHERS THEN
+      ddl := ddl || '-- WARNING: could not dump identity function' || E'\n\n';
+    END;
+  END LOOP;
+
+  -- ── 8. RLS ───────────────────────────────────────────────
+  ddl := ddl || '-- Row Level Security' || E'\n';
+  FOR r IN
+    SELECT c.relname AS table_name
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'identity' AND c.relkind = 'r' AND c.relrowsecurity
+    ORDER BY c.relname
+  LOOP
+    ddl := ddl || format('ALTER TABLE identity.%I ENABLE ROW LEVEL SECURITY;', r.table_name) || E'\n';
+  END LOOP;
+  FOR r IN
+    SELECT tablename, policyname, permissive, roles, cmd, qual, with_check
+    FROM pg_policies
+    WHERE schemaname = 'identity'
+    ORDER BY tablename, policyname
+  LOOP
+    ddl := ddl || format('CREATE POLICY %I ON identity.%I', r.policyname, r.tablename);
+    IF r.permissive = 'PERMISSIVE' THEN
+      ddl := ddl || ' AS PERMISSIVE';
+    ELSE
+      ddl := ddl || ' AS RESTRICTIVE';
+    END IF;
+    ddl := ddl || ' FOR ' || r.cmd;
+    IF r.roles IS NOT NULL AND array_length(r.roles, 1) > 0 THEN
+      ddl := ddl || ' TO ' || array_to_string(r.roles, ', ');
+    END IF;
+    IF r.qual IS NOT NULL THEN
+      ddl := ddl || ' USING (' || r.qual || ')';
+    END IF;
+    IF r.with_check IS NOT NULL THEN
+      ddl := ddl || ' WITH CHECK (' || r.with_check || ')';
+    END IF;
+    ddl := ddl || ';' || E'\n';
+  END LOOP;
+  ddl := ddl || E'\n';
+
+  -- ── 9. 触发器 ────────────────────────────────────────────
+  ddl := ddl || '-- Triggers' || E'\n';
+  FOR r IN
+    SELECT pg_get_triggerdef(t.oid) AS def
+    FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'identity'
+      AND NOT t.tgisinternal
+    ORDER BY c.relname, t.tgname
+  LOOP
+    ddl := ddl || r.def || ';' || E'\n';
+  END LOOP;
+
+  RETURN ddl;
+END;
+$function$
 ;
 
 CREATE OR REPLACE FUNCTION public.get_active_api_key_hashes()
@@ -2344,3 +2585,276 @@ CREATE TRIGGER trg_song_lyric_rebuild AFTER INSERT ON public.songs FOR EACH ROW 
 CREATE TRIGGER trg_sst_songs AFTER INSERT OR UPDATE OF title, aliases, album_id ON public.songs FOR EACH ROW EXECUTE FUNCTION trg_song_search_text();
 
 SET check_function_bodies = true;
+
+-- =========================================================
+-- LrcShare identity schema export
+-- Generated at: 2026-12-23 16:08:30.332423+00
+-- =========================================================
+
+SET check_function_bodies = false;
+
+CREATE SCHEMA IF NOT EXISTS identity;
+REVOKE ALL ON SCHEMA identity FROM PUBLIC, anon, authenticated;
+GRANT USAGE ON SCHEMA identity TO service_role;
+
+-- Sequences
+CREATE SEQUENCE identity.auth_email_send_log_id_seq;
+CREATE SEQUENCE identity.auth_email_verification_link_id_seq;
+CREATE SEQUENCE identity.auth_invite_email_code_id_seq;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA identity TO service_role;
+
+-- Tables
+CREATE TABLE identity.auth_account (
+  id text NOT NULL,
+  "accountId" text NOT NULL,
+  "providerId" text NOT NULL,
+  "userId" text NOT NULL,
+  "accessToken" text,
+  "refreshToken" text,
+  "idToken" text,
+  "accessTokenExpiresAt" timestamp with time zone,
+  "refreshTokenExpiresAt" timestamp with time zone,
+  scope text,
+  password text,
+  "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+  "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.auth_email_send_log (
+  id bigint DEFAULT nextval('identity.auth_email_send_log_id_seq'::regclass) NOT NULL,
+  email_hash character(64) NOT NULL,
+  purpose text NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.auth_email_verification_link (
+  id bigint DEFAULT nextval('identity.auth_email_verification_link_id_seq'::regclass) NOT NULL,
+  code_hash character(64) NOT NULL,
+  token_ciphertext text NOT NULL,
+  user_id text NOT NULL,
+  purpose text DEFAULT 'verify-email'::text NOT NULL,
+  expires_at timestamp with time zone NOT NULL,
+  used_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.auth_invite_email_code (
+  id bigint DEFAULT nextval('identity.auth_invite_email_code_id_seq'::regclass) NOT NULL,
+  invite_id text NOT NULL,
+  user_id text NOT NULL,
+  email text NOT NULL,
+  code_hash character(64) NOT NULL,
+  attempts integer DEFAULT 0 NOT NULL,
+  expires_at timestamp with time zone NOT NULL,
+  consumed_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  last_sent_at timestamp with time zone DEFAULT now() NOT NULL,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.auth_invite_token (
+  id text NOT NULL,
+  token_hash character(64) NOT NULL,
+  user_id text NOT NULL,
+  created_by text,
+  expires_at timestamp with time zone NOT NULL,
+  used_at timestamp with time zone,
+  revoked_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  sent_to_email text,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.auth_rate_limit (
+  id text NOT NULL,
+  key text NOT NULL,
+  count integer DEFAULT 0 NOT NULL,
+  "lastRequest" double precision DEFAULT 0 NOT NULL,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.auth_session (
+  id text NOT NULL,
+  "expiresAt" timestamp with time zone NOT NULL,
+  token text NOT NULL,
+  "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+  "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+  "ipAddress" text,
+  "userAgent" text,
+  "userId" text NOT NULL,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.auth_two_factor (
+  id text NOT NULL,
+  secret text NOT NULL,
+  "backupCodes" text NOT NULL,
+  "userId" text NOT NULL,
+  verified boolean DEFAULT true NOT NULL,
+  "failedVerificationCount" integer DEFAULT 0 NOT NULL,
+  "lockedUntil" timestamp with time zone,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.auth_user (
+  id text NOT NULL,
+  name text NOT NULL,
+  email text NOT NULL,
+  "emailVerified" boolean DEFAULT false NOT NULL,
+  image text,
+  "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+  "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+  bio text,
+  public_bio boolean DEFAULT true NOT NULL,
+  contact_value jsonb DEFAULT '{}'::jsonb NOT NULL,
+  public_contact boolean DEFAULT false NOT NULL,
+  qq_number text,
+  tags text[] DEFAULT '{}'::text[] NOT NULL,
+  is_owner boolean DEFAULT false NOT NULL,
+  show_in_contributors boolean DEFAULT false NOT NULL,
+  notify_comment_reply boolean DEFAULT true NOT NULL,
+  contributor_legacy_id text,
+  status text DEFAULT 'active'::text NOT NULL,
+  invite_sent_at timestamp with time zone,
+  activated_at timestamp with time zone,
+  "twoFactorEnabled" boolean DEFAULT false NOT NULL,
+  sort integer DEFAULT 0 NOT NULL,
+  avatar_backup text,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.auth_verification (
+  id text NOT NULL,
+  identifier text NOT NULL,
+  value text NOT NULL,
+  "expiresAt" timestamp with time zone NOT NULL,
+  "createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+  "updatedAt" timestamp with time zone DEFAULT now() NOT NULL,
+  PRIMARY KEY (id)
+);
+
+CREATE TABLE identity.contributor_account_map_archived_20261222 (
+  contributor_id text NOT NULL,
+  candidate_email text NOT NULL,
+  email_available boolean DEFAULT false NOT NULL,
+  conflict_existing_id boolean DEFAULT false NOT NULL,
+  conflict_duplicate_email boolean DEFAULT false NOT NULL,
+  matched_auth_user_id text,
+  review_note text,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  reviewed_at timestamp with time zone,
+  PRIMARY KEY (contributor_id)
+);
+
+-- Constraints (FK / Unique / Check)
+ALTER TABLE identity.auth_account ADD CONSTRAINT "auth_account_userId_fkey" FOREIGN KEY ("userId") REFERENCES identity.auth_user(id) ON DELETE CASCADE;
+ALTER TABLE identity.auth_account ADD CONSTRAINT auth_account_provider_account_key UNIQUE ("providerId", "accountId");
+ALTER TABLE identity.auth_email_send_log ADD CONSTRAINT auth_email_send_log_purpose_check CHECK ((purpose = ANY (ARRAY['verify-email'::text, 'reset-password'::text, 'invite-otp'::text])));
+ALTER TABLE identity.auth_email_verification_link ADD CONSTRAINT auth_email_verification_link_check CHECK ((expires_at > created_at));
+ALTER TABLE identity.auth_email_verification_link ADD CONSTRAINT auth_email_verification_link_purpose_check CHECK ((purpose = ANY (ARRAY['verify-email'::text, 'reset-password'::text])));
+ALTER TABLE identity.auth_email_verification_link ADD CONSTRAINT auth_email_verification_link_user_id_fkey FOREIGN KEY (user_id) REFERENCES identity.auth_user(id) ON DELETE CASCADE;
+ALTER TABLE identity.auth_email_verification_link ADD CONSTRAINT auth_email_verification_link_code_hash_key UNIQUE (code_hash);
+ALTER TABLE identity.auth_invite_email_code ADD CONSTRAINT auth_invite_email_code_attempts_chk CHECK (((attempts >= 0) AND (attempts <= 5)));
+ALTER TABLE identity.auth_invite_email_code ADD CONSTRAINT auth_invite_email_code_lifetime_chk CHECK ((expires_at > created_at));
+ALTER TABLE identity.auth_invite_email_code ADD CONSTRAINT auth_invite_email_code_invite_id_fkey FOREIGN KEY (invite_id) REFERENCES identity.auth_invite_token(id) ON DELETE CASCADE;
+ALTER TABLE identity.auth_invite_email_code ADD CONSTRAINT auth_invite_email_code_user_id_fkey FOREIGN KEY (user_id) REFERENCES identity.auth_user(id) ON DELETE CASCADE;
+ALTER TABLE identity.auth_invite_token ADD CONSTRAINT auth_invite_token_lifetime_chk CHECK ((expires_at > created_at));
+ALTER TABLE identity.auth_invite_token ADD CONSTRAINT auth_invite_token_state_chk CHECK (((used_at IS NULL) OR (revoked_at IS NULL)));
+ALTER TABLE identity.auth_invite_token ADD CONSTRAINT auth_invite_token_user_id_fkey FOREIGN KEY (user_id) REFERENCES identity.auth_user(id) ON DELETE CASCADE;
+ALTER TABLE identity.auth_invite_token ADD CONSTRAINT auth_invite_token_token_hash_key UNIQUE (token_hash);
+ALTER TABLE identity.auth_rate_limit ADD CONSTRAINT auth_rate_limit_key_key UNIQUE (key);
+ALTER TABLE identity.auth_session ADD CONSTRAINT "auth_session_userId_fkey" FOREIGN KEY ("userId") REFERENCES identity.auth_user(id) ON DELETE CASCADE;
+ALTER TABLE identity.auth_session ADD CONSTRAINT auth_session_token_key UNIQUE (token);
+ALTER TABLE identity.auth_two_factor ADD CONSTRAINT "auth_two_factor_userId_fkey" FOREIGN KEY ("userId") REFERENCES identity.auth_user(id) ON DELETE CASCADE;
+ALTER TABLE identity.auth_two_factor ADD CONSTRAINT auth_two_factor_user_id_key UNIQUE ("userId");
+ALTER TABLE identity.auth_user ADD CONSTRAINT auth_user_contact_value_object_chk CHECK ((jsonb_typeof(contact_value) = 'object'::text));
+ALTER TABLE identity.auth_user ADD CONSTRAINT auth_user_qq_number_chk CHECK (((qq_number IS NULL) OR (qq_number ~ '^[0-9]{5,12}$'::text)));
+ALTER TABLE identity.auth_user ADD CONSTRAINT auth_user_status_check CHECK ((status = ANY (ARRAY['active'::text, 'invited'::text, 'disabled'::text])));
+ALTER TABLE identity.auth_user ADD CONSTRAINT auth_user_email_key UNIQUE (email);
+
+-- Indexes
+CREATE INDEX auth_account_user_id_idx ON identity.auth_account USING btree ("userId");
+CREATE INDEX auth_email_send_log_recent_idx ON identity.auth_email_send_log USING btree (email_hash, purpose, created_at DESC);
+CREATE INDEX auth_email_verification_link_expires_idx ON identity.auth_email_verification_link USING btree (expires_at);
+CREATE INDEX auth_email_verification_link_user_idx ON identity.auth_email_verification_link USING btree (user_id, created_at DESC);
+CREATE INDEX auth_invite_email_code_expires_idx ON identity.auth_invite_email_code USING btree (expires_at);
+CREATE INDEX auth_invite_email_code_invite_idx ON identity.auth_invite_email_code USING btree (invite_id, created_at DESC);
+CREATE INDEX auth_invite_email_code_user_idx ON identity.auth_invite_email_code USING btree (user_id, created_at DESC);
+CREATE INDEX auth_invite_token_expires_idx ON identity.auth_invite_token USING btree (expires_at);
+CREATE INDEX auth_invite_token_user_idx ON identity.auth_invite_token USING btree (user_id, created_at DESC);
+CREATE INDEX auth_session_expires_at_idx ON identity.auth_session USING btree ("expiresAt");
+CREATE INDEX auth_session_user_id_idx ON identity.auth_session USING btree ("userId");
+CREATE INDEX auth_two_factor_secret_idx ON identity.auth_two_factor USING btree (secret);
+CREATE INDEX auth_user_directory_idx ON identity.auth_user USING btree (show_in_contributors, "createdAt") WHERE (show_in_contributors = true);
+CREATE INDEX auth_verification_identifier_idx ON identity.auth_verification USING btree (identifier);
+
+-- Table grants
+REVOKE ALL ON TABLE identity.auth_account FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_account TO service_role;
+GRANT SELECT ON TABLE identity.auth_account TO service_role;
+GRANT UPDATE ON TABLE identity.auth_account TO service_role;
+GRANT DELETE ON TABLE identity.auth_account TO service_role;
+REVOKE ALL ON TABLE identity.auth_email_send_log FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_email_send_log TO service_role;
+GRANT SELECT ON TABLE identity.auth_email_send_log TO service_role;
+GRANT UPDATE ON TABLE identity.auth_email_send_log TO service_role;
+GRANT DELETE ON TABLE identity.auth_email_send_log TO service_role;
+REVOKE ALL ON TABLE identity.auth_email_verification_link FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_email_verification_link TO service_role;
+GRANT SELECT ON TABLE identity.auth_email_verification_link TO service_role;
+GRANT UPDATE ON TABLE identity.auth_email_verification_link TO service_role;
+GRANT DELETE ON TABLE identity.auth_email_verification_link TO service_role;
+REVOKE ALL ON TABLE identity.auth_invite_email_code FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_invite_email_code TO service_role;
+GRANT SELECT ON TABLE identity.auth_invite_email_code TO service_role;
+GRANT UPDATE ON TABLE identity.auth_invite_email_code TO service_role;
+GRANT DELETE ON TABLE identity.auth_invite_email_code TO service_role;
+REVOKE ALL ON TABLE identity.auth_invite_token FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_invite_token TO service_role;
+GRANT SELECT ON TABLE identity.auth_invite_token TO service_role;
+GRANT UPDATE ON TABLE identity.auth_invite_token TO service_role;
+GRANT DELETE ON TABLE identity.auth_invite_token TO service_role;
+REVOKE ALL ON TABLE identity.auth_rate_limit FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_rate_limit TO service_role;
+GRANT SELECT ON TABLE identity.auth_rate_limit TO service_role;
+GRANT UPDATE ON TABLE identity.auth_rate_limit TO service_role;
+GRANT DELETE ON TABLE identity.auth_rate_limit TO service_role;
+REVOKE ALL ON TABLE identity.auth_session FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_session TO service_role;
+GRANT SELECT ON TABLE identity.auth_session TO service_role;
+GRANT UPDATE ON TABLE identity.auth_session TO service_role;
+GRANT DELETE ON TABLE identity.auth_session TO service_role;
+REVOKE ALL ON TABLE identity.auth_two_factor FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_two_factor TO service_role;
+GRANT SELECT ON TABLE identity.auth_two_factor TO service_role;
+GRANT UPDATE ON TABLE identity.auth_two_factor TO service_role;
+GRANT DELETE ON TABLE identity.auth_two_factor TO service_role;
+REVOKE ALL ON TABLE identity.auth_user FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_user TO service_role;
+GRANT SELECT ON TABLE identity.auth_user TO service_role;
+GRANT UPDATE ON TABLE identity.auth_user TO service_role;
+GRANT DELETE ON TABLE identity.auth_user TO service_role;
+REVOKE ALL ON TABLE identity.auth_verification FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE identity.auth_verification TO service_role;
+GRANT SELECT ON TABLE identity.auth_verification TO service_role;
+GRANT UPDATE ON TABLE identity.auth_verification TO service_role;
+GRANT DELETE ON TABLE identity.auth_verification TO service_role;
+REVOKE ALL ON TABLE identity.contributor_account_map_archived_20261222 FROM PUBLIC, anon, authenticated;
+
+-- Functions
+-- Row Level Security
+ALTER TABLE identity.auth_account ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_email_send_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_email_verification_link ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_invite_email_code ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_invite_token ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_rate_limit ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_session ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_two_factor ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_user ENABLE ROW LEVEL SECURITY;
+ALTER TABLE identity.auth_verification ENABLE ROW LEVEL SECURITY;
+
+-- Triggers

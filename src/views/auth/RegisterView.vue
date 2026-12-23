@@ -44,6 +44,7 @@
               @input="emailError = ''"
             />
             <p v-if="emailError" class="text-xs text-red-600 mt-1">{{ emailError }}</p>
+            <p class="text-xs text-gray-400 mt-1">推荐使用 QQ 邮箱注册：数字 QQ 邮箱可自动匹配你的 QQ 头像，无需上传。</p>
           </div>
           <div>
             <label class="block text-sm font-medium mb-1">密码（至少 8 位，含字母和数字）</label>
