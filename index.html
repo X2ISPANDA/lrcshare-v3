@@ -7,6 +7,29 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- favicon 由 App.vue 的 useHead 按图片源开关动态输出（logoUrl，灾备切 OSS 时一并切换） -->
     <title>LrcShare</title>
+    <script>
+      // 这些路由未参与 SSG，回退到 index.html 时不能先展示首页内容。
+      // 在 body 解析前标记，避免账号页/后台深链接闪现首页。
+      (function () {
+        var path = window.location.pathname
+        var appRoute = /^\/(?:admin(?:\/|$)|account(?:\/|$)|v\/|login(?:\/|$)|register(?:\/|$)|forgot-password(?:\/|$)|reset-password(?:\/|$)|r\/|verify-email(?:\/|$))/.test(path)
+        if (appRoute) document.documentElement.classList.add('route-shell-pending')
+      })()
+    </script>
+    <style>
+      html.route-shell-pending body { background: #f9fafb; }
+      html.route-shell-pending #app { display: none !important; }
+      html.route-shell-pending body::before {
+        content: '正在加载…';
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #9ca3af;
+        font: 14px/1.5 Arial, 'Microsoft YaHei', sans-serif;
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>

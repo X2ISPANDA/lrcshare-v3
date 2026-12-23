@@ -29,6 +29,8 @@ jobs:
       BACKUP_SUPABASE_USER: ${{ secrets.BACKUP_SUPABASE_USER }}
       BACKUP_SUPABASE_DATABASE: ${{ secrets.BACKUP_SUPABASE_DATABASE }}
       BACKUP_SUPABASE_PASSWORD: ${{ secrets.BACKUP_SUPABASE_PASSWORD }}
+      # 可选：源库 identity 账号库 pg 连接串；未配置时脚本明确跳过 identity（public 同步继续）
+      IDENTITY_DATABASE_URL: ${{ secrets.IDENTITY_DATABASE_URL }}
 
     steps:
       - uses: actions/checkout@v5

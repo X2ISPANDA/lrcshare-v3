@@ -150,6 +150,12 @@ export interface Contributor {
   song_count?: number
 }
 
+/** 用户名下拉框选项（账号目录全量，仅够渲染选项；不含简介/联系方式等资料） */
+export type ContributorOption = Pick<
+  Contributor,
+  'id' | 'name' | 'avatar' | 'avatar_backup' | 'tags' | 'is_owner'
+>
+
 /** API Key（开放 API 注册制） */
 export interface ApiKey {
   id: string

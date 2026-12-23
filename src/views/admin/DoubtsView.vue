@@ -13,7 +13,7 @@
     </div>
 
     <div class="bg-white rounded-xl border border-gray-100 shadow-sm">
-      <el-table :data="pagedList" :loading="loading" row-key="id">
+      <AdminTable :data="pagedList" :loading="loading" row-key="id">
         <el-table-column label="歌曲" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ songMap.get(row.song_id)?.title || row.song_id }}</template>
         </el-table-column>
@@ -54,7 +54,32 @@
             <el-button link size="small" @click="viewLines(row)">查看行</el-button>
           </template>
         </el-table-column>
-      </el-table>
+
+        <template #card="{ row }">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="font-medium text-gray-800 truncate">{{ songMap.get(row.song_id)?.title || row.song_id }}</div>
+              <div class="text-xs text-gray-400 mt-0.5">行号 {{ row.line_no ?? '—' }}</div>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <el-tag size="small" :type="reasonType(row.reason)">{{ reasonLabel(row.reason) }}</el-tag>
+              <el-tag v-if="row.resolved" size="small" type="success">已处理</el-tag>
+              <el-tag v-else size="small" type="warning">待处理</el-tag>
+            </div>
+          </div>
+          <div class="mt-2 font-mono text-xs text-gray-600 whitespace-pre-wrap break-all">{{ row.raw_text }}</div>
+          <div v-if="row.resolved" class="mt-1 text-xs text-gray-500">
+            处理结果：
+            <template v-if="row.resolved_kind === 'skip'">仅标记</template>
+            <template v-else-if="row.resolved_lang">{{ langLabel(row.resolved_lang) }} · {{ kindLabel(row.resolved_kind) }}</template>
+            <template v-else>—</template>
+          </div>
+          <div class="mt-2 flex justify-end gap-2">
+            <el-button link type="primary" size="small" @click="openHandle(row)">处理</el-button>
+            <el-button link size="small" @click="viewLines(row)">查看行</el-button>
+          </div>
+        </template>
+      </AdminTable>
       <div class="flex justify-end items-center px-5 py-4 border-t border-gray-100">
         <el-pagination
           v-model:current-page="page"
@@ -133,6 +158,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 // 后台统一使用 supabaseAdmin 原始客户端：不受前台图片源灾备切换影响，始终读写原始外链
 import { supabaseAdmin as supabase } from '@/lib/supabase'
 import { loadLyricLines, groupVersions, rowsToLrcText, stripWordTags, LYRIC_LANG_OPTIONS, TRANSLIT_LANG_OPTIONS, LYRIC_KIND_LABEL, langLabel, type LyricVersion, type LyricKind } from '@/lib/lyricLines'
+import AdminTable from '@/components/admin/AdminTable.vue'
 
 /** 存疑清单：展示迁移拆行判不出的行，人工归位 lang/kind + 标记 resolved */
 

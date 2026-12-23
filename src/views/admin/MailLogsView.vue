@@ -21,9 +21,9 @@
       <el-button @click="load" :loading="loading">刷新</el-button>
     </div>
 
-    <!-- 桌面端表格 -->
-    <div class="bg-white rounded-xl border border-gray-100 shadow-sm hidden md:block">
-      <el-table :data="filtered" :loading="loading" row-key="id" stripe :default-sort="{ prop: 'created_at', order: 'descending' as const }">
+    <!-- 日志表格：桌面表格 + 移动端卡片由 AdminTable 统一承载 -->
+    <div class="bg-white rounded-xl border border-gray-100 shadow-sm">
+      <AdminTable :data="filtered" :loading="loading" row-key="id" :default-sort="{ prop: 'created_at', order: 'descending' as const }">
         <el-table-column label="时间" prop="created_at" width="170" sortable="custom">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
@@ -48,31 +48,32 @@
             <span v-else class="text-xs text-gray-300">—</span>
           </template>
         </el-table-column>
-      </el-table>
-    </div>
 
-    <!-- 移动端卡片 -->
-    <div v-if="!loading && filtered.length" class="md:hidden space-y-3">
-      <div v-for="row in filtered" :key="row.id" class="bg-white rounded-xl border border-gray-100 shadow-sm px-4 py-3 text-sm">
-        <div class="flex items-center justify-between gap-2 mb-1">
-          <div class="flex items-center gap-2 shrink-0">
-            <el-tag size="small" :type="actionTagType(row.action)">{{ actionLabel(row.action) }}</el-tag>
-            <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+        <template #card="{ row }">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-2 shrink-0">
+              <el-tag size="small" :type="actionTagType(row.action)">{{ actionLabel(row.action) }}</el-tag>
+              <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+            </div>
+            <span class="text-xs text-gray-400">{{ formatTime(row.created_at) }}</span>
           </div>
-          <span class="text-xs text-gray-400">{{ formatTime(row.created_at) }}</span>
-        </div>
-        <div class="text-gray-700 truncate">{{ row.subject || row.song_title || '—' }}</div>
-        <div class="text-gray-500 text-xs truncate">→ {{ row.to_email || '—' }}</div>
-        <div v-if="row.error" class="mt-1 text-xs text-red-500 truncate">{{ row.error }}</div>
-      </div>
+          <div class="text-gray-700 truncate">{{ row.subject || row.song_title || '—' }}</div>
+          <div class="text-gray-500 text-xs truncate">→ {{ row.to_email || '—' }}</div>
+          <div v-if="row.error" class="mt-1 text-xs text-red-500 truncate">{{ row.error }}</div>
+        </template>
+
+        <template #empty>
+          <div class="py-10 text-center text-gray-400 text-sm">暂无日志</div>
+        </template>
+      </AdminTable>
     </div>
-    <div v-else-if="!loading" class="md:hidden py-10 text-center text-gray-400 text-sm">暂无日志</div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { adminApi } from '@/lib/adminApi'
+import AdminTable from '@/components/admin/AdminTable.vue'
 
 const allLogs = ref<any[]>([])
 const loading = ref(false)

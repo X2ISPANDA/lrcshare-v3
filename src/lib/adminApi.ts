@@ -65,7 +65,6 @@ const IMAGE_BACKUP_COLUMNS: Record<string, Record<string, string>> = {
   albums: { cover: 'cover_backup' },
   artists: { avatar: 'avatar_backup', bg_image: 'bg_image_backup' },
   songs: { cover: 'cover_backup' },
-  contributors: { avatar: 'avatar_backup' },
   articles: { cover: 'cover_backup' },
   friends: { avatar: 'avatar_backup' },
   music_shares: { cover_url: 'cover_url_backup' },
@@ -355,36 +354,22 @@ export const adminApi = {
   },
 
   /**
-   * 合并贡献者账号（原子操作，库端单事务）：
-   * 把 source 的全部歌曲/歌词版本/投稿/歌曲分享引用转给 target，按 profile 写回保留账号资料，再删除 source。
-   * 对应 RPC：public.admin_merge_contributors(text, text, jsonb)，仅 authenticated 可执行。
-   * @param sourceId 被合并并删除的账号 id
-   * @param targetId 保留账号 id
-   * @param profile  逐字段挑选后的保留账号最终资料（8 个字段，结构需与 RPC 契约一致）
-   * @returns 双方名称 + 四张表实际转移行数（含歌曲分享全部状态行）
+   * 调用管理员账号服务（/api/admin/accounts → netlify/functions/admin-accounts.mjs）。
+   * 账号资料位于 identity schema，浏览器角色没有读写权限，必须经服务端白名单接口。
+   * @param body action: list | update | contact-emails | profile-update | profile-clear | legacy-list | invite-create | invite-send-email | invite-revoke
    */
-  async mergeContributors(
-    sourceId: string,
-    targetId: string,
-    profile: Record<string, unknown>,
-  ): Promise<{
-    source_id: string
-    source_name: string
-    target_id: string
-    target_name_old: string
-    target_name: string
-    songs_moved: number
-    versions_moved: number
-    submissions_moved: number
-    music_shares_moved: number
-  }> {
-    const { data, error } = await supabase.rpc('admin_merge_contributors', {
-      p_source: sourceId,
-      p_target: targetId,
-      p_profile: profile,
+  async callAdminAccounts<T = any>(body: Record<string, unknown>): Promise<T> {
+    const { data: { session } } = await supabase.auth.getSession()
+    if (!session?.access_token) throw new Error('管理员登录已失效')
+    const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
+    const response = await fetch(`${base}/api/admin/accounts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify(body),
     })
-    if (error) throw error
-    return data
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok || !result.success) throw new Error(result.error || '账号管理请求失败')
+    return result.data as T
   },
 
   /** 读取 mail_logs 表（发信日志），按 created_at desc 排序；数据量小，全拉 + 前端筛选 */
@@ -419,6 +404,30 @@ export const adminApi = {
     const data = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(data.error || 'Mail server error')
     return data
+  },
+
+  /** 批量读取当前投稿涉及的 Better Auth 账号展示信息；仅 Supabase 管理员可调用。 */
+  async getSubmissionAccounts(ids: string[]): Promise<Record<string, { name: string; email: string; emailVerified: boolean }>> {
+    const accountIds = [...new Set(ids.filter(Boolean))]
+    if (!accountIds.length) return {}
+    const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
+    const { data: { session } } = await supabase.auth.getSession()
+    if (!session?.access_token) throw new Error('管理员登录已失效')
+    const res = await fetch(`${base}/api/admin/auth-users`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ ids: accountIds }),
+    })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok || !json.success) throw new Error(json.error || '读取投稿账号失败')
+    return Object.fromEntries((json.data?.users || []).map((user: any) => [user.id, {
+      name: user.name,
+      email: user.email,
+      emailVerified: !!user.emailVerified,
+    }]))
   },
 
   /**

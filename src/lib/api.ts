@@ -1,10 +1,12 @@
 import { supabase } from './supabase'
+import { submitThroughUserApi } from './userApi'
 import type {
   Album,
   AlbumWithArtists,
   Artist,
   Article,
   Contributor,
+  ContributorOption,
   Friend,
   FriendCategory,
   MusicShare,
@@ -74,57 +76,67 @@ function joinNames(ids: string[] | null | undefined, map: Map<string, string>): 
   return (ids || []).map(id => map.get(id) || '').filter(Boolean).join(' / ')
 }
 
-/** 歌词库/首页卡片行嵌入列：封面 + 专辑名/封面 + 投稿人（不含歌词正文）；备份列随取供图片源切换 */
+/** 歌词库/首页卡片行嵌入列：封面 + 专辑名/封面 + 投稿人 id；作者资料经公开 RPC 批量补名，备份列随取供图片源切换 */
 const SONG_LIBRARY_FIELDS =
-  `id, title, album_id, duration, track, disc, status, is_hidden, cover, cover_backup, contributor_id, created_at, ${SONG_CONTRIB_EMBED}, contributors(id, name, avatar, avatar_backup), albums(name, cover, cover_backup)`
+  `id, title, album_id, duration, track, disc, status, is_hidden, cover, cover_backup, contributor_id, created_at, ${SONG_CONTRIB_EMBED}, albums(name, cover, cover_backup)`
+
+/** 歌曲分享查询列：作者资料同样经公开 RPC 批量补名（账号体系下 PostgREST 不能嵌入 identity） */
+const MUSIC_SHARE_FIELDS =
+  'id, platform, media_type, platform_id, source_url, title, artist, cover_url, cover_url_backup, tracks, reason, is_own_work, contributor_id, submitter_name, sort, pinned_until, approved_at, created_at'
+
+/** 作者资料（账号体系）批量补名：id → 公开资料；失败按「无作者资料」降级，不阻塞列表 */
+async function getContributorProfileMap(ids: Iterable<string | null | undefined>): Promise<Map<string, any>> {
+  const unique = [...new Set(ids)].filter((x): x is string => !!x)
+  const map = new Map<string, any>()
+  if (!unique.length) return map
+  const { data, error } = await supabase.rpc('get_public_contributor_profiles', { ids: unique })
+  if (error) {
+    // 降级不阻塞列表，但必须留日志：全站作者名静默消失时便于定位 RPC/权限故障
+    console.warn('[get_public_contributor_profiles] RPC 失败，作者名降级为空：', error)
+    return map
+  }
+  for (const row of (data || []) as any[]) map.set(row.id, row)
+  return map
+}
+
+/** 给歌曲行挂上 contributors 字段（保持 decorateSongRows 的既有读取结构） */
+async function attachSongContributors(rows: any[]): Promise<any[]> {
+  const map = await getContributorProfileMap(rows.map(r => r.contributor_id))
+  return rows.map(r => ({
+    ...r,
+    contributors: r.contributor_id ? (map.get(r.contributor_id) ?? null) : null,
+  }))
+}
+
+/** 给歌曲分享行挂上 contributor 字段 */
+async function attachShareContributors(rows: any[]): Promise<MusicShare[]> {
+  const map = await getContributorProfileMap(rows.map(r => r.contributor_id))
+  return rows.map(r => ({
+    ...r,
+    contributor: r.contributor_id ? (map.get(r.contributor_id) ?? null) : null,
+  })) as unknown as MusicShare[]
+}
 
 /**
  * 已发布歌曲列表查询（封面/专辑/投稿人嵌入）：
  * - limit：首页「最新歌词」取前 N 条
  * - from/to：歌词库服务端 range 分页（count=exact 返回过滤后总数）
- * 投稿人 embed 依赖外键推断，失败时降级为按 id 批量补拉（与历史行为一致）。
+ * 投稿人资料走账号目录 RPC 批量补名（作品表只存 contributor_id）。
  */
 async function fetchPublishedSongRows(
   opts: { limit?: number; from?: number; to?: number } = {},
 ): Promise<{ rows: any[]; total: number | null }> {
-  const build = (embedContributor: boolean) => {
-    const fields = embedContributor
-      ? SONG_LIBRARY_FIELDS
-      : SONG_LIBRARY_FIELDS.replace(', contributors(id, name, avatar, avatar_backup)', '')
-    let q = supabase
-      .from('songs')
-      .select(fields, { count: opts.from != null ? 'exact' : undefined })
-      .eq('status', 'published')
-      .order('created_at', { ascending: false })
-    if (opts.limit != null) q = q.limit(opts.limit)
-    if (opts.from != null && opts.to != null) q = q.range(opts.from, opts.to)
-    return q
-  }
+  let q = supabase
+    .from('songs')
+    .select(SONG_LIBRARY_FIELDS, { count: opts.from != null ? 'exact' : undefined })
+    .eq('status', 'published')
+    .order('created_at', { ascending: false })
+  if (opts.limit != null) q = q.limit(opts.limit)
+  if (opts.from != null && opts.to != null) q = q.range(opts.from, opts.to)
 
-  let { data, error, count } = await build(true)
-  if (error) {
-    const fallback = await build(false)
-    if (fallback.error) throw fallback.error
-    data = fallback.data
-    count = fallback.count
-    const cids = [
-      ...new Set(
-        ((data || []) as any[])
-          .map(r => r.contributor_id as string | null)
-          .filter((x): x is string => !!x),
-      ),
-    ]
-    const cMap = new Map<string, { id: string; name: string; avatar: string | null }>()
-    if (cids.length) {
-      const { data: cdata } = await supabase.from('contributors').select('id, name, avatar, avatar_backup').in('id', cids)
-      for (const c of (cdata || []) as any[]) cMap.set(c.id as string, c)
-    }
-    data = ((data || []) as any[]).map(r => ({
-      ...r,
-      contributors: r.contributor_id ? (cMap.get(r.contributor_id) ?? null) : null,
-    }))
-  }
-  return { rows: ((data || []) as any[]), total: count ?? null }
+  const { data, error, count } = await q
+  if (error) throw error
+  return { rows: await attachSongContributors((data || []) as any[]), total: count ?? null }
 }
 
 /** 歌曲行装饰：贡献关系 → artist_ids/artist_name；专辑/投稿人展平为卡片字段 */
@@ -347,37 +359,11 @@ export const api = {
   }> {
     const kw = (opts.q || '').trim()
     if (kw) {
-      const build = (embedContributor: boolean) =>
-        supabase
-          .rpc('search_songs', { p_q: kw.toLowerCase() })
-          .select(
-            embedContributor
-              ? SONG_LIBRARY_FIELDS
-              : SONG_LIBRARY_FIELDS.replace(', contributors(id, name, avatar, avatar_backup)', ''),
-          )
-      let { data, error } = await build(true)
-      if (error) {
-        const fallback = await build(false)
-        if (fallback.error) throw fallback.error
-        data = fallback.data
-        const cids = [
-          ...new Set(
-            ((data || []) as any[])
-              .map(r => r.contributor_id as string | null)
-              .filter((x): x is string => !!x),
-          ),
-        ]
-        const cMap = new Map<string, { id: string; name: string; avatar: string | null }>()
-        if (cids.length) {
-          const { data: cdata } = await supabase.from('contributors').select('id, name, avatar, avatar_backup').in('id', cids)
-          for (const c of (cdata || []) as any[]) cMap.set(c.id as string, c)
-        }
-        data = ((data || []) as any[]).map(r => ({
-          ...r,
-          contributors: r.contributor_id ? (cMap.get(r.contributor_id) ?? null) : null,
-        }))
-      }
-      const all = await decorateSongRows(((data || []) as any[]))
+      const { data, error } = await supabase
+        .rpc('search_songs', { p_q: kw.toLowerCase() })
+        .select(SONG_LIBRARY_FIELDS)
+      if (error) throw error
+      const all = await decorateSongRows(await attachSongContributors((data || []) as any[]))
       const start = (opts.page - 1) * opts.pageSize
       return { items: all.slice(start, start + opts.pageSize), total: all.length }
     }
@@ -493,24 +479,18 @@ export const api = {
     /** 批次内投稿总数（与 batch_id 一起冗余存于批内每行） */
     batch_size?: number | null
   }): Promise<null> {
-    const { error } = await supabase.from('submissions').insert([
-      {
-        id: crypto.randomUUID(),
-        user_name: payload.submitter_name || '匿名',
-        contact_value: payload.contact_value || {},
-        submitter_public_contact: !!payload.submitter_public_contact,
-        contributor_id: payload.contributor_id || null,
-        submitter_request_update: !!payload.submitter_request_update,
-        submitter_request_clear: !!payload.submitter_request_clear,
-        submitter_bio: payload.submitter_bio,
-        song_data: payload.song_data,
-        status: 'pending',
-        created_at: new Date().toISOString(),
-        batch_id: payload.batch_id || null,
-        batch_size: payload.batch_size ?? null,
-      },
-    ])
-    if (error) throw error
+    await submitThroughUserApi('lyric', {
+      user_name: payload.submitter_name || '匿名',
+      contact_value: payload.contact_value || {},
+      submitter_public_contact: !!payload.submitter_public_contact,
+      contributor_id: payload.contributor_id || null,
+      submitter_request_update: !!payload.submitter_request_update,
+      submitter_request_clear: !!payload.submitter_request_clear,
+      submitter_bio: payload.submitter_bio,
+      song_data: payload.song_data,
+      batch_id: payload.batch_id || null,
+      batch_size: payload.batch_size ?? null,
+    })
     return null
   },
 
@@ -553,30 +533,28 @@ export const api = {
   // ============ 贡献者 ============
 
   async getContributors(options: { limit?: number } = {}): Promise<Contributor[]> {
-    // 统一走 RPC：返回 song_count，并按置顶(sort>0)→歌曲数降序→加入时间排序；
-    // limit_count 传 null 时 PG 的 LIMIT NULL 等于不加限制（返回全部）
-    const { data, error } = await supabase.rpc('get_top_contributors', {
+    // 账号目录 RPC：有公开作品或管理员开启目录开关的账号，返回结构与旧 get_top_contributors 一致；
+    // 排序：置顶(sort>0)→歌曲数降序→加入时间升序；limit_count 传 null 表示不限制
+    const { data, error } = await supabase.rpc('get_public_contributors', {
       limit_count: options.limit ?? null,
     })
     if (error) throw error
     return (data || []) as Contributor[]
   },
 
-  async getContributor(id: string): Promise<Contributor> {
-    const { data, error } = await supabase
-      .from('contributors')
-      .select(
-        'id, name, avatar, avatar_backup, bio, public_bio, contact_value, public_contact, tags, is_owner, created_at, sort',
-      )
-      .eq('id', id)
-      .single()
+  /** 用户名下拉框专用：账号全量（含未开目录开关的账号），仅排除停用，遵守「下拉框不过滤」红线 */
+  async getContributorOptions(): Promise<ContributorOption[]> {
+    const { data, error } = await supabase.rpc('get_public_contributor_options')
     if (error) throw error
-    const { count } = await supabase
-      .from('songs')
-      .select('id', { count: 'exact', head: true })
-      .eq('contributor_id', id)
-      .eq('status', 'published')
-    return { ...(data as Contributor), song_count: count || 0 }
+    return (data || []) as ContributorOption[]
+  },
+
+  async getContributor(id: string): Promise<Contributor> {
+    const { data, error } = await supabase.rpc('get_public_contributor', { p_id: id })
+    if (error) throw error
+    const row = ((data || []) as Contributor[])[0]
+    if (!row) throw new Error('贡献者不存在')
+    return row
   },
 
   async getContributorWorks(
@@ -589,37 +567,17 @@ export const api = {
       .eq('status', 'published')
       .order('created_at', { ascending: false })
     if (error) throw error
+    if (!songs || songs.length === 0) return []
 
-    if (songs && songs.length > 0) {
-      const rows = ((songs as any[]) || []).map(s => ({ ...s, artist_ids: creditIdsOf(s).artist_ids }))
-      const nameMap = await getArtistNameMap(rows.flatMap(s => s.artist_ids || []))
-      return rows.map(s => ({
-        id: s.id,
-        title: s.title,
-        artist: joinNames(s.artist_ids, nameMap),
-        type: 'song',
-        created_at: s.created_at,
-      }))
-    }
-
-    // 回退：submissions 表按提交者名模糊匹配
-    const contributor = await this.getContributor(contributorId)
-    if (contributor?.name) {
-      const { data: submissions } = await supabase
-        .from('submissions')
-        .select('id, created_at, song_data->title, song_data->artist, song_data->type')
-        .eq('status', 'approved')
-        .ilike('user_name', `%${contributor.name}%`)
-        .order('created_at', { ascending: false })
-      return (submissions || []).map((s: Record<string, any>) => ({
-        id: s.id,
-        title: s['song_data->title'] || '',
-        artist: s['song_data->artist'] || '',
-        type: s['song_data->type'] || 'song',
-        created_at: s.created_at,
-      }))
-    }
-    return []
+    const rows = ((songs as any[]) || []).map(s => ({ ...s, artist_ids: creditIdsOf(s).artist_ids }))
+    const nameMap = await getArtistNameMap(rows.flatMap(s => s.artist_ids || []))
+    return rows.map(s => ({
+      id: s.id,
+      title: s.title,
+      artist: joinNames(s.artist_ids, nameMap),
+      type: 'song',
+      created_at: s.created_at,
+    }))
   },
 
   // ============ 友链 ============
@@ -766,10 +724,9 @@ export const api = {
     return data as MusicShareDupHints
   },
 
-  /** 匿名投稿歌曲分享：显式列名，白名单必须与 SQL 的 anon GRANT INSERT(...) 一致 */
+  /** 登录用户投稿歌曲分享：账号、状态、ID 与创建时间由服务端生成 */
   async submitMusicShare(payload: MusicShareInsert): Promise<string> {
-    const row = {
-      id: payload.id || crypto.randomUUID(),
+    const result = await submitThroughUserApi('music_share', {
       platform: payload.platform,
       media_type: payload.media_type,
       platform_id: payload.platform_id,
@@ -777,26 +734,19 @@ export const api = {
       title: payload.title,
       artist: payload.artist || null,
       cover_url: payload.cover_url || null,
-      // 专辑曲目快照（单曲 null）；同样在 SQL 的 anon INSERT 白名单内
       tracks: payload.tracks || null,
       reason: payload.reason || null,
       is_own_work: !!payload.is_own_work,
       contributor_id: payload.contributor_id || null,
       submitter_name: payload.submitter_name,
       submitter_contact: payload.submitter_contact || {},
-      // 投稿人公开联系方式意愿（SQL 16 号迁移已把该列加入 anon INSERT 白名单）
       submitter_public_contact: !!payload.submitter_public_contact,
       user_email: payload.user_email || null,
-      // 借歌曲投稿更新/清空资料 + 简介快照（SQL 17 号迁移已把三列加入 anon INSERT 白名单）
       submitter_request_update: !!payload.submitter_request_update,
       submitter_request_clear: !!payload.submitter_request_clear,
       submitter_bio: payload.submitter_bio || null,
-      // 注意：status 不在 anon INSERT 白名单中，由数据库默认值 'pending' 与 RLS WITH CHECK 兜底
-      created_at: payload.created_at || new Date().toISOString(),
-    }
-    const { error } = await supabase.from('music_shares').insert([row])
-    if (error) throw error
-    return row.id
+    })
+    return result.id
   },
 
   /**
@@ -807,13 +757,11 @@ export const api = {
   async getMusicShares(options: { limit?: number } = {}): Promise<MusicShare[]> {
     const { data, error } = await supabase
       .from('music_shares')
-      .select(
-        'id, platform, media_type, platform_id, source_url, title, artist, cover_url, cover_url_backup, tracks, reason, is_own_work, contributor_id, submitter_name, sort, pinned_until, approved_at, created_at, contributor:contributors(id, name, avatar, avatar_backup, tags, public_contact, contact_value)',
-      )
+      .select(MUSIC_SHARE_FIELDS)
       .eq('status', 'approved')
       .limit(options.limit ?? 200)
     if (error) throw error
-    const rows = (data || []) as unknown as MusicShare[]
+    const rows = await attachShareContributors((data || []) as any[])
     const pinned = rows.filter(r => r.sort > 0).sort((a, b) => a.sort - b.sort)
     const rest = rows
       .filter(r => !r.sort)
@@ -829,14 +777,12 @@ export const api = {
   async getMusicSharesByContributor(contributorId: string): Promise<MusicShare[]> {
     const { data, error } = await supabase
       .from('music_shares')
-      .select(
-        'id, platform, media_type, platform_id, source_url, title, artist, cover_url, cover_url_backup, tracks, reason, is_own_work, contributor_id, submitter_name, sort, pinned_until, approved_at, created_at, contributor:contributors(id, name, avatar, avatar_backup, tags, public_contact, contact_value)',
-      )
+      .select(MUSIC_SHARE_FIELDS)
       .eq('status', 'approved')
       .eq('contributor_id', contributorId)
       .limit(100)
     if (error) throw error
-    const rows = (data || []) as unknown as MusicShare[]
+    const rows = await attachShareContributors((data || []) as any[])
     const pinned = rows.filter(r => r.sort > 0).sort((a, b) => a.sort - b.sort)
     const rest = rows
       .filter(r => !r.sort)

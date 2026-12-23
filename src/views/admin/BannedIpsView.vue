@@ -12,7 +12,7 @@
 
     <!-- 列表 -->
     <div class="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
-      <el-table v-loading="loading" :data="list" size="default" row-key="id">
+      <AdminTable :data="list" :loading="loading" row-key="id">
         <el-table-column label="IP" min-width="200">
           <template #default="{ row }">
             <code class="text-xs bg-gray-50 px-2 py-1 rounded text-gray-600">{{ row.ip }}</code>
@@ -45,16 +45,32 @@
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
 
-        <el-table-column label="操作" width="110" align="center" fixed="right">
+        <el-table-column label="操作" width="110" align="center">
           <template #default="{ row }">
             <el-button link type="danger" size="small" @click="remove(row as BannedIp)">解除</el-button>
           </template>
         </el-table-column>
 
+        <template #card="{ row }">
+          <div class="flex items-center justify-between gap-2">
+            <code class="text-xs bg-gray-50 px-2 py-1 rounded text-gray-600">{{ row.ip }}</code>
+            <el-tag :type="isActive(row as BannedIp) ? 'danger' : 'info'" size="small">
+              {{ isActive(row as BannedIp) ? '生效中' : '已过期' }}
+            </el-tag>
+          </div>
+          <div class="mt-2 text-sm text-gray-600">{{ row.reason || '—' }}</div>
+          <div class="mt-1 text-xs text-gray-400">
+            到期：{{ row.expires_at ? formatTime(row.expires_at) : '永久' }} · 创建：{{ formatTime(row.created_at) }}
+          </div>
+          <div class="mt-2 text-right">
+            <el-button link type="danger" size="small" @click="remove(row as BannedIp)">解除</el-button>
+          </div>
+        </template>
+
         <template #empty>
           <div class="py-12 text-center text-gray-400 text-sm">暂无封禁记录</div>
         </template>
-      </el-table>
+      </AdminTable>
     </div>
 
     <!-- 新增封禁弹窗 -->
@@ -90,6 +106,7 @@ import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
 import { adminApi, normalizeIpForBan } from '@/lib/adminApi'
 import type { BannedIp } from '@/lib/types'
+import AdminTable from '@/components/admin/AdminTable.vue'
 
 /** IP 黑名单管理：查看/新增/解除封禁，变更后通知 Worker 清缓存即时生效 */
 

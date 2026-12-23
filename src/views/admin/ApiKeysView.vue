@@ -46,14 +46,14 @@
             <el-button
               v-if="row.status === 'active'"
               link type="warning" size="small"
-              @click="toggleStatus(row)"
+              @click="toggleStatus(row as ApiKey)"
             >封禁</el-button>
             <el-button
               v-else
               link type="success" size="small"
-              @click="toggleStatus(row)"
+              @click="toggleStatus(row as ApiKey)"
             >启用</el-button>
-            <el-button link type="danger" size="small" @click="removeOne(row)">删除</el-button>
+            <el-button link type="danger" size="small" @click="removeOne(row as ApiKey)">删除</el-button>
           </template>
         </el-table-column>
 

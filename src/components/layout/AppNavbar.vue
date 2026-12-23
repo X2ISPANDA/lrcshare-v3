@@ -39,6 +39,15 @@
         </template>
       </nav>
 
+      <!-- 普通用户账号入口（桌面端） -->
+      <div class="hidden lg:flex items-center gap-3 text-sm whitespace-nowrap">
+        <template v-if="user">
+          <RouterLink to="/account/submissions" class="text-gray-600 hover:text-pink-600">用户中心</RouterLink>
+          <button class="text-gray-500 hover:text-pink-600" @click="onLogout">退出</button>
+        </template>
+        <RouterLink v-else to="/login" class="text-pink-600 font-medium">登录 / 注册</RouterLink>
+      </div>
+
       <!-- 移动端汉堡按钮 -->
       <button
         class="mobile-menu-btn"
@@ -90,17 +99,40 @@
           <a :href="href" :class="{ active: isActive }" @click="menuOpen = false; navigate()">{{ item.label }}</a>
         </RouterLink>
       </template>
+      <div class="border-t border-gray-100 mt-2 pt-2">
+        <RouterLink v-if="user" to="/account/submissions" @click="menuOpen = false">用户中心</RouterLink>
+        <button v-if="user" class="mobile-menu-item w-full text-left" @click="onLogout">退出登录</button>
+        <RouterLink v-else to="/login" @click="menuOpen = false">登录 / 注册</RouterLink>
+      </div>
     </div>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
 import { logoUrl } from '@/lib/imageSource'
+import { useUserAuth } from '@/composables/useUserAuth'
 
 const ui = useUiStore()
+const route = useRoute()
+const router = useRouter()
 const menuOpen = ref(false)
+const { user, init, logout } = useUserAuth()
+
+onMounted(() => { void init() })
+
+async function onLogout() {
+  const returnTo = route.fullPath
+  const protectedRoute = route.matched.some(record => record.meta.requiresUserAuth || record.meta.requiresVerifiedUser)
+  await logout()
+  menuOpen.value = false
+  if (protectedRoute) {
+    await router.replace({ name: 'login', query: { redirect: returnTo } })
+  }
+  // 公开页面退出后停留当前页，不强制回首页。
+}
 
 /** 导航项：to 为路由地址；action=search 时打开全局搜索；href 为外部链接（to 给空串占位） */
 interface NavItem {
@@ -120,7 +152,7 @@ const navItems: NavItem[] = [
   { to: '/changelog', label: '更新日志' },
   { to: '/docs', label: '开发文档' },
   { to: '/music-shares', label: '歌曲分享' },
-  { to: '/submit', label: '我要投稿' },
+  { to: '/account/submit', label: '我要投稿' },
   { to: '/support', label: '赞助' },
   { to: '/about', label: '关于' },
   { to: '/links', label: '友链' },

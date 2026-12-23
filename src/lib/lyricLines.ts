@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { TTMLParser, type TTMLResult, type Syllable } from '@applemusic-like-lyrics/ttml'
 // 语言码规则与两个 Worker 共用单一来源（规则变更只改 shared/lang.mjs）
 import { normalizeTtmlLang, detectLang as detectLangCore, lrcLangToTtml as lrcLangToTtmlCore } from '../../cloudflare/shared/lang.mjs'
@@ -1832,7 +1833,7 @@ export interface LyricVersionMeta {
 const FORMAT_RANK: Record<string, number> = { ttml: 0, enhanced: 1, lrc: 2 }
 
 /** 读一首歌的已发布歌词版本（排序：手动 sort_order 升序且 NULL 排最后 → is_primary > 格式 兜底）；
- *  contributor_name 由 contributors 表二次查询映射（不依赖外键嵌套，容错无 FK 场景） */
+ *  contributor_name 由账号目录公开 RPC 批量映射（账号体系下不能直查 contributors 表） */
 export async function loadLyricVersionMetas(songId: string, withTtml = false): Promise<LyricVersionMeta[]> {
   const cols = `id,song_id,format,source,source_credit,is_primary,langs,contributor_id,sort_order${withTtml ? ',ttml_text' : ''}`
   const { data, error } = await supabase
@@ -1844,8 +1845,8 @@ export async function loadLyricVersionMetas(songId: string, withTtml = false): P
   const rows = (data || []) as unknown as LyricVersionMeta[]
   const contribIds = [...new Set(rows.map(r => r.contributor_id).filter(Boolean))] as string[]
   if (contribIds.length) {
-    const { data: contribs } = await supabase.from('contributors').select('id,name').in('id', contribIds)
-    const nameMap = new Map((contribs || []).map((c: { id: string; name: string }) => [c.id, c.name]))
+    const { data: contribs } = await supabase.rpc('get_public_contributor_profiles', { ids: contribIds })
+    const nameMap = new Map(((contribs || []) as { id: string; name: string }[]).map(c => [c.id, c.name]))
     for (const r of rows) r.contributor_name = r.contributor_id ? (nameMap.get(r.contributor_id) || null) : null
   }
   return rows.sort((a, b) => {
@@ -2060,7 +2061,7 @@ export async function resolveDefaultLinesVersionId(songId: string): Promise<stri
 
 /** 全量替换一个歌词版本的行表（默认 = 该歌 lrc/enhanced 用户版本）。
  *  写库走 save_lyric_lines RPC：删旧→插新→刷 langs 单事务，中途失败整体回滚（B1 修复） */
-export async function saveLyricLines(songId: string, versions: LyricVersion[], versionId?: string): Promise<void> {
+export async function saveLyricLines(songId: string, versions: LyricVersion[], versionId?: string, client: SupabaseClient = supabase): Promise<void> {
   const vid = versionId || await resolveDefaultLinesVersionId(songId)
   const rows: any[] = []
   for (const v of versions) {
@@ -2073,7 +2074,7 @@ export async function saveLyricLines(songId: string, versions: LyricVersion[], v
   }
   // langs 摘要维护：行表变化后同步刷新该版本的语言摘要
   const langs = [...new Set(versions.map(v => v.lang).filter(Boolean))]
-  const { error } = await supabase.rpc('save_lyric_lines', {
+  const { error } = await client.rpc('save_lyric_lines', {
     p_song_id: songId,
     p_version_id: vid,
     p_rows: rows,
@@ -2083,7 +2084,7 @@ export async function saveLyricLines(songId: string, versions: LyricVersion[], v
 }
 
 /** 调用 SQL 拆行函数重拆一首歌（编辑 lrc_text 整体改动后用，SECURITY DEFINER 仅 authenticated） */
-export async function rebuildLyricLines(songId: string): Promise<void> {
-  const { error } = await supabase.rpc('rebuild_song_lyric_lines', { p_song_id: songId })
+export async function rebuildLyricLines(songId: string, client: SupabaseClient = supabase): Promise<void> {
+  const { error } = await client.rpc('rebuild_song_lyric_lines', { p_song_id: songId })
   if (error) throw error
 }

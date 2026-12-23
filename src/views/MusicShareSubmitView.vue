@@ -1,5 +1,5 @@
 <template>
-  <main class="max-w-3xl mx-auto px-4 py-8">
+  <div class="max-w-3xl mx-auto">
     <div class="bg-white rounded-2xl shadow-sm p-8">
       <h1 class="text-3xl font-bold text-gray-800 mb-2">🎶 分享歌曲</h1>
       <p class="text-gray-500 mb-4">把你喜欢的单曲或专辑分享给大家，管理员审核通过后将出现在歌曲分享墙与浮动播放器中</p>
@@ -248,7 +248,7 @@
         </div>
       </div>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -268,6 +268,8 @@ import {
 import { enrichAlbumTracks } from '@/lib/musicAlbumEnrich'
 import { CONTACT_TYPES } from '@/lib/constants'
 import SubmitterIdentityPanel, { type SubmitterIdentity } from '@/components/contributor/SubmitterIdentityPanel.vue'
+
+defineOptions({ name: 'MusicShareSubmitView' })
 
 useHead({ title: '分享歌曲 - LrcShare' })
 
@@ -568,7 +570,7 @@ async function handleSubmit() {
     if (/duplicate key|23505/i.test(msg)) {
       ElMessage.error('这首歌刚刚已被别人分享/提交审核，请刷新后重试')
     } else {
-      ElMessage.error('提交失败，请稍后重试')
+      ElMessage.error(msg || '提交失败，请稍后重试')
     }
   } finally {
     submitting.value = false

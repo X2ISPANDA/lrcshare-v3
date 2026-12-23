@@ -101,8 +101,13 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="提交人" width="110" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.submitter_name }}</template>
+        <el-table-column label="提交人 / 账号" width="150" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div>{{ row.submitter_name }}</div>
+            <div v-if="accountLabel(row)" class="text-xs text-gray-400">{{ accountLabel(row) }}</div>
+            <div v-else-if="row.submitter_account_id" class="text-xs text-gray-400">账号信息不可用</div>
+            <div v-else class="text-xs text-gray-300">历史投稿</div>
+          </template>
         </el-table-column>
         <el-table-column v-if="tab === 'approved'" label="置顶" width="60" align="center">
           <template #default="{ row }">{{ row.sort > 0 ? row.sort : '—' }}</template>
@@ -127,10 +132,10 @@
             <!-- 注意：不要用 <template v-else> 包裹条件按钮——el-table-column 注册阶段会以空
                  上下文预调插槽，v-else 片段内的 click 处理函数会被缓存成 row=undefined 的版本，
                  导致编辑/撤回/删除拿不到行数据（审核按钮在 v-if 分支不受影响）。平铺 v-if 即可 -->
-            <el-button v-if="tab === 'pending'" link type="primary" size="small" @click="openReview(row)">审核</el-button>
-            <el-button v-else link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button v-if="tab !== 'pending'" link type="warning" size="small" @click="recallRow(row)">撤回</el-button>
-            <el-button link type="danger" size="small" @click="deleteRow(row)">删除</el-button>
+            <el-button v-if="tab === 'pending'" link type="primary" size="small" @click="openReview(row as MusicShare)">审核</el-button>
+            <el-button v-else link type="primary" size="small" @click="openEdit(row as MusicShare)">编辑</el-button>
+            <el-button v-if="tab !== 'pending'" link type="warning" size="small" @click="recallRow(row as MusicShare)">撤回</el-button>
+            <el-button link type="danger" size="small" @click="deleteRow(row as MusicShare)">删除</el-button>
           </template>
         </el-table-column>
 
@@ -322,14 +327,6 @@
                   <span v-if="c.tags && c.tags.length" class="text-xs text-gray-400">{{ c.tags.slice(0, 2).join(' · ') }}</span>
                 </span>
               </el-option>
-              <el-option
-                v-if="newContributorLabel"
-                :key="'__new__'"
-                :label="`新建贡献者：${newContributorLabel}`"
-                :value="`__NEW__:${newContributorLabel}`"
-              >
-                <span class="text-blue-500 font-medium">➕ 新建贡献者「{{ newContributorLabel }}」（自动打「歌曲分享」标签）</span>
-                </el-option>
             </el-select>
               <el-checkbox v-model="contributorUnlock" class="shrink-0">修改贡献者</el-checkbox>
             </div>
@@ -374,7 +371,7 @@
           <div class="text-gray-700">
             <span class="text-gray-400">通知邮箱：</span>
             <template v-if="form.user_email">{{ form.user_email }}</template>
-            <template v-else-if="resolveNotifyEmail()">{{ resolveNotifyEmail() }}<span class="text-xs text-gray-400">（投稿未留邮箱，回退用资料邮箱）</span></template>
+            <template v-else-if="notifyEmailPreview">{{ notifyEmailPreview }}<span class="text-xs text-gray-400">（投稿未留邮箱，回退用资料邮箱）</span></template>
             <template v-else>—（无邮箱，不发通知邮件）</template>
           </div>
           <div v-if="contactEntries(form).length" class="text-gray-700">
@@ -405,11 +402,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi } from '@/lib/adminApi'
 import { api } from '@/lib/api'
-import { LOGO_URL, OWNER_CONTRIBUTOR_ID, contactLabel } from '@/lib/constants'
+import { LOGO_URL, contactLabel } from '@/lib/constants'
 import AdminTable from '@/components/admin/AdminTable.vue'
 import { MUSIC_ONLY_TAG, normalizeTags } from '@/lib/contributorTags'
 import { enrichAlbumTracks } from '@/lib/musicAlbumEnrich'
-import type { Contributor, MusicShare, MusicShareDupHints, MusicShareStatus } from '@/lib/types'
+import type { ContributorOption, MusicShare, MusicShareDupHints, MusicShareStatus } from '@/lib/types'
 import type { MusicMediaType, MusicPlatformKey, MusicResolveResult, MusicTrack } from '@/lib/musicPlatforms'
 import {
   MUSIC_PLATFORMS,
@@ -426,7 +423,10 @@ const tabs: { key: MusicShareStatus | 'all'; label: string }[] = [
 ]
 const tab = ref<MusicShareStatus | 'all'>('pending')
 const list = ref<MusicShare[]>([])
-const contributors = ref<Contributor[]>([])
+const accountMap = ref<Record<string, { name: string; email: string; emailVerified: boolean }>>({})
+const contributors = ref<ContributorOption[]>([])
+/** 站长账号 id 动态解析（账号体系 is_owner 标志，不再硬编码 ct_owner） */
+const ownerId = computed(() => contributors.value.find(c => c.is_owner)?.id || '')
 const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(10)
@@ -443,20 +443,35 @@ const displayCount = computed(() => displayList.value.length)
 async function load() {
   loading.value = true
   try {
-    // 全量三态 + 贡献者池（数据量小，后台页不分服务端页）
-    const [shares, contribs] = await Promise.all([
-      adminApi.getAll<MusicShare>('music_shares', { order: 'created_at', ascending: false }),
-      adminApi.getAll<Contributor>('contributors', { order: 'name' }),
-    ])
+    // 全量三态（数据量小，后台页不分服务端页）
+    const shares = await adminApi.getAll<MusicShare>('music_shares', { order: 'created_at', ascending: false })
     list.value = shares
-    contributors.value = contribs
+    const accountIds = shares.map(row => (row as any).submitter_account_id).filter(Boolean)
+    if (accountIds.length) {
+      try { accountMap.value = await adminApi.getSubmissionAccounts(accountIds) } catch { accountMap.value = {} }
+    } else {
+      accountMap.value = {}
+    }
   } catch (e: any) {
     ElMessage.error('加载失败：' + e.message)
   } finally {
     loading.value = false
   }
+  // 贡献者池独立加载（账号目录下拉 RPC）：失败只影响下拉，不拖垮分享列表
+  try {
+    contributors.value = await api.getContributorOptions()
+  } catch (e: any) {
+    console.error('加载贡献者下拉失败', e)
+    ElMessage.warning('贡献者下拉加载失败：' + (e?.message || e))
+  }
 }
 onMounted(load)
+
+function accountLabel(row: any) {
+  const account = accountMap.value[row.submitter_account_id]
+  if (!account) return ''
+  return account.email || account.name || '已关联账号'
+}
 
 // ============ 小工具 ============
 const formatTime = (t: string | null) => (t ? new Date(t).toLocaleString('zh-CN') : '')
@@ -547,12 +562,16 @@ const originalStatus = ref<MusicShareStatus>('pending')
 
 /**
  * 贡献者下拉锁定状态（与歌曲管理 SongFormDialog 同模式）：
- * - create：默认锁定在站长 ct_owner；
- * - review：默认锁定在投稿人声明的账号（未绑定的全新投稿人预选「新建贡献者：昵称」）；
+ * - create：默认锁定在站长账号（账号体系 is_owner 动态解析）；
+ * - review：默认锁定在投稿绑定的账号（contributor_id → submitter_account_id → 同名账号）；
  * - edit：默认锁定在记录已绑定的账号；
  * 只有投稿人确实选错用户名时，管理员勾选「修改贡献者」才可改选。
  */
 const contributorUnlock = ref(false)
+/** 弹窗展示用的回退通知邮箱（快照 user_email 为空时经 contact-emails 异步取件） */
+const notifyEmailPreview = ref('')
+/** 记录回填时已绑定的账号 id（停用账号不在下拉池中时仍允许保留原绑定） */
+const originalContributorId = ref('')
 
 const form = reactive({
   platform: 'netease' as MusicPlatformKey,
@@ -574,13 +593,13 @@ const form = reactive({
   submitter_name: '',
   user_email: '',
   submitter_contact: {} as Record<string, string>,
-  /** 投稿人公开联系方式意愿：仅在「审核通过→新建贡献者」时静默写入 public_contact，弹窗不展示 */
+  /** 投稿人公开联系方式意愿：审核通过更新资料时静默写入 public_contact，弹窗不展示 */
   submitter_public_contact: false,
   /** 借歌曲投稿更新本人资料（审核弹窗零意愿元素，通过时静默四路处理） */
   submitter_request_update: false,
   /** 借歌曲投稿清空本人资料（与 update 互斥） */
   submitter_request_clear: false,
-  /** 投稿人简介快照（新建/更新贡献者时写入 contributors.bio） */
+  /** 投稿人简介快照（审核通过更新资料时写入账号 bio） */
   submitter_bio: '' as string | null,
 })
 
@@ -596,15 +615,6 @@ const embedSrc = computed(() => {
     { media_type: form.media_type, platform_id: form.platform_id, source_url: form.source_url },
     { autoplay: false },
   ) || ''
-})
-
-/** 新建贡献者下拉项：优先用提交人昵称；已被占用（同名/同值）则不显示 */
-const newContributorLabel = computed(() => {
-  const raw = (form.submitter_name || '').trim()
-  if (!raw) return ''
-  if (form.contributor_id && !form.contributor_id.startsWith('__NEW__:')) return ''
-  if (contributors.value.some(c => c.name === raw)) return ''
-  return raw
 })
 
 function resetForm() {
@@ -638,22 +648,24 @@ function resetForm() {
   formStreamUrl.value = ''
   editingId.value = null
   contributorUnlock.value = false
+  notifyEmailPreview.value = ''
+  originalContributorId.value = ''
 }
 
 /**
- * 审核打开时贡献者下拉的默认值：
+ * 审核打开时贡献者下拉的默认值（账号体系，不新建账号）：
  * - 投稿时已绑定账号 → 该账号（绝大多数情况，直接通过即可）；
- * - 未绑定但昵称与已有贡献者同名 → 自动归并到同名账号；
- * - 未绑定且无同名 → 预选「新建贡献者：昵称」，保存通过时才真正建号。
+ * - 未绑定但昵称与已有账号同名 → 自动归并到同名账号；
+ * - 未绑定且无同名 → 留空，需管理员勾选「修改贡献者」手动指定账号。
  */
 function resolveInitialContributorId(submitterName: string | null | undefined): string {
   const name = (submitterName || '').trim()
   if (!name) return ''
-  const same = contributors.value.find(c => c.name === name)
-  return same ? same.id : `__NEW__:${name}`
+  return contributors.value.find(c => c.name === name)?.id || ''
 }
 
 function fillFromRow(row: MusicShare) {
+  originalContributorId.value = row.contributor_id || (row as any).submitter_account_id || ''
   Object.assign(form, {
     platform: row.platform,
     media_type: row.media_type,
@@ -665,7 +677,7 @@ function fillFromRow(row: MusicShare) {
     tracks: row.tracks || null,
     reason: row.reason || '',
     is_own_work: !!row.is_own_work,
-    contributor_id: row.contributor_id || resolveInitialContributorId(row.submitter_name),
+    contributor_id: row.contributor_id || (row as any).submitter_account_id || resolveInitialContributorId(row.submitter_name),
     sort: row.sort || 0,
     pinnedUntil: row.pinned_until ? new Date(row.pinned_until) : null,
     reject_reason: '',
@@ -689,6 +701,7 @@ function openReview(row: MusicShare) {
   fillFromRow(row)
   showDialog.value = true
   refreshDupHints(row.id)
+  void refreshNotifyEmailPreview()
 }
 
 function openEdit(row: MusicShare) {
@@ -699,14 +712,15 @@ function openEdit(row: MusicShare) {
   fillFromRow(row)
   showDialog.value = true
   refreshDupHints(row.id)
+  void refreshNotifyEmailPreview()
 }
 
 function openCreate() {
   resetForm()
   mode.value = 'create'
   originalStatus.value = 'approved'
-  // 站长手动添加：分享者默认锁定为站长本人（与歌曲新增一致），需记到他人名下再勾选修改
-  form.contributor_id = OWNER_CONTRIBUTOR_ID
+  // 站长手动添加：分享者默认锁定为站长账号（动态解析 is_owner；未指定站长时留空，保存前校验）
+  form.contributor_id = ownerId.value
   showDialog.value = true
 }
 
@@ -789,56 +803,26 @@ async function refreshDupHints(selfId: string | null) {
   }
 }
 
-// ============ 保存：新建/确保贡献者 ============
+// ============ 保存：解析贡献者（账号体系，不新建账号） ============
 /**
- * 解析弹窗里的贡献者选择：
- * - 真实 id：直接用；
- * - __NEW__:名字：重名再防御一次 → 创建只带「歌曲分享」单标签的贡献者。
- * 返回 { cid, created }；失败（重名等）返回 null。
+ * 解析弹窗里的贡献者选择：只接受已有账号 id（下拉池来自账号目录 RPC）。
+ * 返回 { cid }；未选择/账号不存在或已停用返回 null。
  */
-async function ensureContributor(): Promise<{ cid: string; created: boolean } | null> {
+async function resolveContributor(): Promise<{ cid: string } | null> {
   const val = (form.contributor_id || '').trim()
-  if (val && !val.startsWith('__NEW__:')) {
-    if (!contributors.value.some(c => c.id === val)) {
-      ElMessage.error('所选贡献者不存在，请重新选择')
-      return null
+  if (!val || val.startsWith('__NEW__:')) {
+    if (mode.value === 'create' && !ownerId.value) {
+      ElMessage.error('尚未指定站长账号：请先到「账号 / 作者」指定站长，或勾选「修改贡献者」选择分享者')
+    } else {
+      ElMessage.error('请选择关联账号（已通过的分享必须关联作者账号）')
     }
-    return { cid: val, created: false }
-  }
-  const name = val.startsWith('__NEW__:') ? val.slice('__NEW__:'.length).trim() : newContributorLabel.value
-  if (!name) {
-    ElMessage.error('请选择或新建贡献者（已通过的分享必须有关联贡献者）')
     return null
   }
-  if (contributors.value.some(c => c.name === name)) {
-    ElMessage.error(`已存在同名贡献者「${name}」，请直接在下拉中选择该账号`)
+  if (!contributors.value.some(c => c.id === val) && val !== originalContributorId.value) {
+    ElMessage.error('所选账号不存在或已停用，请重新选择')
     return null
   }
-  const cid = crypto.randomUUID()
-  await adminApi.insert<Contributor>('contributors', {
-    id: cid,
-    name,
-    // 投稿带了简介就用投稿简介（邮箱已并入 submitter_contact），否则沿用兜底文案
-    bio: (form.submitter_bio || '').trim() || '通过歌曲分享自动创建的贡献者',
-    contact_value: { ...form.submitter_contact },
-    // 审核通过：静默采用投稿人在投稿页的公开勾选；手动添加（无投稿人意愿）恒为 false，
-    // 站长可在贡献者管理中调整。绑定已有贡献者的分支不走这里，不会覆盖其既有设置。
-    public_contact: !!form.submitter_public_contact,
-    public_bio: true,
-    tags: [MUSIC_ONLY_TAG],
-    is_owner: false,
-    sort: 0,
-  } as Partial<Contributor>)
-  // 同步本地池（带全资料，供同会话连续审核与通知邮箱回退），避免重复创建
-  contributors.value.push({
-    id: cid,
-    name,
-    tags: [MUSIC_ONLY_TAG],
-    bio: (form.submitter_bio || '').trim() || '通过歌曲分享自动创建的贡献者',
-    contact_value: { ...form.submitter_contact },
-    public_contact: !!form.submitter_public_contact,
-  } as Contributor)
-  return { cid, created: true }
+  return { cid: val }
 }
 
 /** 把 23505 唯一冲突翻译成友好提示 */
@@ -847,7 +831,7 @@ function isDuplicateError(e: unknown): boolean {
 }
 
 /**
- * 审核通过 / 已通过记录编辑保存后，幂等给贡献者补「歌曲分享」标签。
+ * 审核通过 / 已通过记录编辑保存后，幂等给账号补「歌曲分享」标签。
  * 背景：歌词投稿链新建账号会打「歌词提交」，但歌曲分享链此前只有「新建贡献者」
  * 时打了该标签，已有账号通过歌曲分享后标签缺失（个人主页 Hero 胶囊不显示）。
  * 只追加、不覆盖已有标签；失败不阻断审核主流程，提示人工补标即可。
@@ -858,54 +842,38 @@ async function ensureMusicShareTag(cid: string) {
     const current = normalizeTags(c?.tags)
     if (current.includes(MUSIC_ONLY_TAG)) return
     const next = [...current, MUSIC_ONLY_TAG]
-    await adminApi.update('contributors', cid, { tags: next })
+    await adminApi.callAdminAccounts({ action: 'update', id: cid, tags: next })
     // 同步本地池，保证同会话下拉标签即时刷新
     if (c) c.tags = next
   } catch (e) {
     console.error('append 歌曲分享 tag failed', e)
-    ElMessage.warning('分享已保存，但「歌曲分享」标签补写失败，可在贡献者管理里手动补')
+    ElMessage.warning('分享已保存，但「歌曲分享」标签补写失败，可在「账号 / 作者」里手动补')
   }
 }
 
 /**
- * 审核通过时对贡献者资料的静默四路处理（弹窗零意愿元素，与歌词后台同口径）：
- * - new：ensureContributor 已按快照新建（含 bio/contact/公开意愿），这里不再处理；
- * - clear：勾选清空 → 除 ID/昵称/标签外所有字段置空；
- * - update：勾选更新 → contact_value 全量覆盖、公开意愿覆盖，bio 非空时覆盖；
+ * 审核通过时对账号资料的静默处理（弹窗零意愿元素，与歌词后台同口径）：
+ * - clear：勾选清空 → 走 admin-accounts profile-clear（清展示资料，不动邮箱/昵称/状态）；
+ * - update：勾选更新 → 走 admin-accounts profile-update（contact_value 全量覆盖、公开意愿覆盖，bio 非空时覆盖）；
  * - none：纯引用身份，不动资料。
- * 仅 review 模式且关联的是已有账号（!created）时执行；edit/create 不消费历史意愿。
+ * 仅 review 模式执行；edit/create 不消费历史意愿。
  * 返回实际执行的路径，失败抛错由调用方统一提示（资料写失败不回滚分享审核结果，仅提示人工处理）。
  */
-async function applySubmitterProfileRequest(cid: string, created: boolean): Promise<'new' | 'none' | 'update' | 'clear'> {
-  if (created) return 'new'
+async function applySubmitterProfileRequest(cid: string): Promise<'none' | 'update' | 'clear'> {
   if (form.submitter_request_clear) {
-    await adminApi.update('contributors', cid, {
-      avatar: null, bio: '', public_bio: true, contact_value: {}, public_contact: false, location: '', sort: 0,
-    })
-    // 本地池同步置空，保证紧接着的通知邮箱回退不会读到旧邮箱
-    const c = contributors.value.find(x => x.id === cid)
-    if (c) {
-      c.contact_value = {}
-      c.public_contact = false
-      c.bio = ''
-    }
+    await adminApi.callAdminAccounts({ action: 'profile-clear', id: cid })
     return 'clear'
   }
   if (form.submitter_request_update) {
     const patch: Record<string, unknown> = {
+      action: 'profile-update',
+      id: cid,
       contact_value: { ...form.submitter_contact },
       public_contact: !!form.submitter_public_contact,
     }
     const bio = (form.submitter_bio || '').trim()
     if (bio) patch.bio = bio
-    await adminApi.update('contributors', cid, patch)
-    // 本地池同步（通知邮箱回退 / 同会话连续审核取到新值）
-    const c = contributors.value.find(x => x.id === cid)
-    if (c) {
-      c.contact_value = { ...form.submitter_contact }
-      c.public_contact = !!form.submitter_public_contact
-      if (bio) c.bio = bio
-    }
+    await adminApi.callAdminAccounts(patch)
     return 'update'
   }
   return 'none'
@@ -913,11 +881,11 @@ async function applySubmitterProfileRequest(cid: string, created: boolean): Prom
 
 /**
  * 通知收件邮箱：优先投稿快照 user_email（旧投稿/纯引用身份可能为空），
- * 快照缺失时回退到贡献者资料 contact_value.email。
- * resolvedCid 传入审核通过刚解析出的账号（可能是本次新建，form.contributor_id 仍持 __NEW__ 占位）；
- * 拒绝时不传，按 form.contributor_id / 同名匹配自行解析。
+ * 快照缺失时回退到账号资料 contact_value.email（经 admin-accounts contact-emails 取件，
+ * 账号目录下拉 RPC 不含联系方式）。
+ * resolvedCid 传入审核通过刚解析出的账号 id；拒绝时不传，按 form.contributor_id / 同名匹配自行解析。
  */
-function resolveNotifyEmail(resolvedCid?: string): string {
+async function resolveNotifyEmail(resolvedCid?: string): Promise<string> {
   if ((form.user_email || '').trim()) return form.user_email.trim()
   let cid = (resolvedCid || '').trim()
   if (!cid) {
@@ -929,18 +897,34 @@ function resolveNotifyEmail(resolvedCid?: string): string {
       cid = contributors.value.find(c => c.name === (name || '').trim())?.id || ''
     }
   }
-  const c = cid ? contributors.value.find(x => x.id === cid) : null
-  const cv = (c?.contact_value || {}) as Record<string, string>
-  return (cv['email'] || '').trim()
+  if (!cid) return ''
+  try {
+    const res = await adminApi.callAdminAccounts<{ items: { id: string; email: string }[] }>({
+      action: 'contact-emails',
+      ids: [cid],
+    })
+    return (res.items?.find(i => i.id === cid)?.email || '').trim()
+  } catch (e) {
+    console.error('resolve notify email failed', e)
+    return ''
+  }
+}
+
+/** 弹窗打开时异步预取回退邮箱（仅展示；发送时 sendResultMail 会自行解析） */
+async function refreshNotifyEmailPreview() {
+  notifyEmailPreview.value = ''
+  if ((form.user_email || '').trim()) return
+  notifyEmailPreview.value = await resolveNotifyEmail()
 }
 
 /** 收集审核邮件参数（无邮箱时服务端自动 skipped） */
-function sendResultMail(action: 'approve' | 'reject', resolvedCid?: string) {
+async function sendResultMail(action: 'approve' | 'reject', resolvedCid?: string) {
+  const to = await resolveNotifyEmail(resolvedCid)
   adminApi
     .callMailServer('/api/mailer', {
       action,
-      // 快照邮箱为空时回退贡献者资料邮箱（邮箱语义已并入 contact_value.email）
-      to: resolveNotifyEmail(resolvedCid),
+      // 快照邮箱为空时回退账号资料邮箱（邮箱语义已并入 contact_value.email）
+      to,
       user_name: form.submitter_name,
       song_title: form.title,
       ...(action === 'reject' ? { reject_reason: form.reject_reason } : {}),
@@ -989,12 +973,12 @@ async function doApprove() {
   if (saving.value) return
   saving.value = true
   try {
-    const ensured = await ensureContributor()
+    const ensured = await resolveContributor()
     if (!ensured) return
-    const { cid, created } = ensured
+    const { cid } = ensured
 
     // submitter_name（NOT NULL 列）：
-    // - 手动添加是站长代发，没有独立投稿人，昵称由所选贡献者名派生；
+    // - 手动添加是站长代发，没有独立投稿人，昵称由所选账号名派生；
     // - 审核/编辑沿用投稿当时的昵称快照。
     const submitterName = mode.value === 'create'
       ? (contributors.value.find(c => c.id === cid)?.name || '').trim()
@@ -1024,7 +1008,7 @@ async function doApprove() {
         media_type: form.media_type,
         platform_id: form.platform_id,
         source_url: form.source_url,
-        // 站长代发：提交人=贡献者，无通知邮箱/联系方式（不触发审核邮件链路）
+        // 站长代发：提交人=所选账号，无通知邮箱/联系方式（不触发审核邮件链路）
         submitter_name: submitterName,
         user_email: null,
         submitter_contact: {},
@@ -1056,14 +1040,14 @@ async function doApprove() {
         showDialog.value = false
         return
       }
-      // 四路静默处理贡献者资料（new/none/update/clear）；失败仅提示，不回滚审核结果
+      // 静默处理账号资料（none/update/clear）；失败仅提示，不回滚审核结果
       try {
-        await applySubmitterProfileRequest(cid, created)
+        await applySubmitterProfileRequest(cid)
       } catch (e) {
         console.error('apply submitter profile request failed', e)
-        ElMessage.warning('分享已通过，但贡献者资料更新/清空失败，请在贡献者管理中手动处理')
+        ElMessage.warning('分享已通过，但账号资料更新/清空失败，请在「账号 / 作者」中手动处理')
       }
-      sendResultMail('approve', cid)
+      void sendResultMail('approve', cid)
       ElMessage.success('已通过')
     } else {
       // edit：已通过记录的信息修正（不改时间/状态）
@@ -1080,8 +1064,7 @@ async function doApprove() {
         ElMessage.success('修改已保存')
       }
     }
-    // 保存成功（新建/审核通过/编辑）后幂等补「歌曲分享」标签：
-    // 新建的账号创建时已带标（函数内自动跳过），已有账号在这里追加
+    // 保存成功（新建/审核通过/编辑）后幂等补「歌曲分享」标签（已有标签自动跳过）
     await ensureMusicShareTag(cid)
     showDialog.value = false
     await load()
@@ -1115,7 +1098,7 @@ async function doReject() {
       showDialog.value = false
       return
     }
-    sendResultMail('reject')
+    void sendResultMail('reject')
     ElMessage.success('已拒绝')
     showDialog.value = false
     await load()

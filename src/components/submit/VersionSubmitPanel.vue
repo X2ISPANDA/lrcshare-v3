@@ -114,7 +114,7 @@
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/lib/api'
-import type { Contributor, SongWithNames } from '@/lib/types'
+import type { ContributorOption, SongWithNames } from '@/lib/types'
 import LyricVersionsEditor, { type LyricVersionForm } from '@/components/common/LyricVersionsEditor.vue'
 import LyricFormatHint from '@/components/common/LyricFormatHint.vue'
 import {
@@ -175,8 +175,8 @@ function onSongPick(id: string) {
 const targetSong = computed(() => fixedSong.value || (pickedSong.value ? { id: pickedSong.value.id, title: pickedSong.value.title } : null))
 
 // ============ 贡献者（远程搜索 + 允许新建） ============
-const allContributors = ref<Contributor[]>([])
-const contributorOptions = ref<Contributor[]>([])
+const allContributors = ref<ContributorOption[]>([])
+const contributorOptions = ref<ContributorOption[]>([])
 const contributorLoading = ref(false)
 const contributorName = ref('')
 let contributorTimer: ReturnType<typeof setTimeout> | null = null
@@ -184,7 +184,7 @@ let contributorTimer: ReturnType<typeof setTimeout> | null = null
 async function ensureContributors() {
   if (!allContributors.value.length) {
     try {
-      const list = await api.getContributors()
+      const list = await api.getContributorOptions()
       allContributors.value = (list || []).filter(c => !c.is_owner)
     } catch { /* 容错：当作无匹配 */ }
   }
@@ -398,7 +398,7 @@ async function handleSubmit() {
     emit('submitted')
   } catch (e: any) {
     console.error(e)
-    ElMessage.error('网络错误，请稍后重试')
+    ElMessage.error(e?.message || '网络错误，请稍后重试')
   } finally {
     submitting.value = false
   }

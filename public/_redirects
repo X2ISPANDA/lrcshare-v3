@@ -1,0 +1,17 @@
+# 旧公开投稿地址：服务端直接跳到登录后的用户中心，避免旧书签命中已删除的静态页。
+/submit /account/submit 302
+/music-share/submit /account/music-share/submit 302
+
+# 账号页与后台均排除 SSG，仅回退各自深链接；不要使用 /*，以免覆盖 /api/* 函数转发。
+/admin /index.html 200
+/admin/* /index.html 200
+/login /index.html 200
+/register /index.html 200
+/forgot-password /index.html 200
+/reset-password /index.html 200
+/r/* /index.html 200
+/verify-email /index.html 200
+/v/* /index.html 200
+/invite /index.html 200
+/account /index.html 200
+/account/* /index.html 200

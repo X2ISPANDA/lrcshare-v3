@@ -108,10 +108,11 @@ import { useRoute } from 'vue-router'
 import { Search } from '@element-plus/icons-vue'
 import { recomputeArtistTypes } from '@/lib/artistTypes'
 import { adminApi } from '@/lib/adminApi'
+import { api } from '@/lib/api'
 import AdminTable from '@/components/admin/AdminTable.vue'
 import SongFormDialog from '@/components/admin/SongFormDialog.vue'
 import VersionSortDialog from '@/components/admin/VersionSortDialog.vue'
-import type { Artist, Contributor } from '@/lib/types'
+import type { Artist, ContributorOption } from '@/lib/types'
 
 /** 歌曲管理：列表 + 新增/编辑（表单交由共用 SongFormDialog） */
 
@@ -119,7 +120,7 @@ const route = useRoute()
 const songs = ref<any[]>([])
 const artists = ref<Artist[]>([])
 const albums = ref<any[]>([])
-const contributors = ref<Contributor[]>([])
+const contributors = ref<ContributorOption[]>([])
 const loading = ref(false)
 const keyword = ref('')
 /** 防抖后实际生效的搜索词（输完停顿 300ms 才发请求） */
@@ -145,13 +146,15 @@ function fmtDate(v: string | null): string {
   return v ? String(v).slice(0, 10) : '—'
 }
 
-/** 小字典全量加载一次（艺术家/专辑/贡献者/专辑贡献者，百条级，翻页不重复拉） */
+/** 小字典全量加载一次（艺术家/专辑/贡献者/专辑贡献者，百条级，翻页不重复拉）。
+ *  各项独立 catch：单项失败只丢该字典，不清空其余（避免一个失败拖垮整页渲染）。
+ *  贡献者池改读账号目录下拉 RPC（旧 contributors 表已归档改名）。 */
 async function loadDicts() {
   const [a, al, c, ac] = await Promise.all([
-    adminApi.getAll<Artist>('artists', { order: 'name' }),
-    adminApi.getAll('albums', { order: 'name' }),
-    adminApi.getAll<Contributor>('contributors', { order: 'sort' }),
-    adminApi.getAll('album_contributors'),
+    adminApi.getAll<Artist>('artists', { order: 'name' }).catch(e => { ElMessage.error('艺术家字典加载失败：' + e.message); return [] as Artist[] }),
+    adminApi.getAll('albums', { order: 'name' }).catch(e => { ElMessage.error('专辑字典加载失败：' + e.message); return [] as any[] }),
+    api.getContributorOptions().catch(e => { ElMessage.error('贡献者字典加载失败：' + e.message); return [] as ContributorOption[] }),
+    adminApi.getAll('album_contributors').catch(e => { ElMessage.error('专辑艺术家关系加载失败：' + e.message); return [] as any[] }),
   ])
   const acMap = new Map<string, string[]>()
   for (const r of ac as any[]) {

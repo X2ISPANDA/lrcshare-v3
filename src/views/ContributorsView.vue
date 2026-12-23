@@ -56,7 +56,7 @@
     <!-- 底部说明 -->
     <div class="bg-gradient-to-r from-pink-50 to-purple-50 rounded-2xl shadow-sm p-6 border border-pink-100">
       <p class="text-gray-600 text-center">
-        想成为贡献者？<RouterLink to="/submit" class="text-pink-600 font-medium hover:underline">投稿歌词</RouterLink> 或 帮忙设计 LOGO / 文案 / 代码，通过邮件联系站长即可。
+        想成为贡献者？<RouterLink to="/account/submit" class="text-pink-600 font-medium hover:underline">投稿歌词</RouterLink> 或 帮忙设计 LOGO / 文案 / 代码，通过邮件联系站长即可。
       </p>
     </div>
   </main>

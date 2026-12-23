@@ -107,6 +107,7 @@ async function verifySession(token, secret, expectedClientId) {
  * 获取鉴权快照（active API Key hash 列表 + 封禁 IP 列表）。
  * 两个列表合并进同一个 KV 键，使每个 /v1 请求只需 1 次 KV 读（原先鉴权要读 2 次）。
  * 优先读 KV 缓存；未命中则并行回源两个 Supabase RPC（SECURITY DEFINER）并写回。
+ * 回源失败时本请求 fail-closed（空列表=全拒），但不写空快照进 KV，避免毒化缓存锁死全部 key 1h。
  * @returns {Promise<{ hashes: Set<string>, ips: Set<string> }>}
  */
 async function getAuthSnapshot(env) {
@@ -127,8 +128,15 @@ async function getAuthSnapshot(env) {
     pgRpc(env, 'get_active_api_key_hashes', {}),
     pgRpc(env, 'get_banned_ips', {}),
   ])
-  const hashes = (keyRes && keyRes.data) || []
-  const ips = (ipRes && ipRes.data) || []
+  // 回源失败（pgRpc 返 null）：本请求仍 fail-closed（空列表=全拒，安全语义不变），
+  // 但绝不把空快照写进 KV——否则一次上游抖动会把全部合法 key 锁死 1h（TTL 兜底）；
+  // 不缓存则下一请求立即重试回源，上游恢复即自愈
+  if (!keyRes || !ipRes) {
+    console.error('[api] auth snapshot origin failed, skip KV write (fail-closed this request)', { keyOk: !!keyRes, ipOk: !!ipRes })
+    return { hashes: new Set(), ips: new Set() }
+  }
+  const hashes = keyRes.data || []
+  const ips = ipRes.data || []
   if (kv) {
     // 写回 KV（TTL 兜底 1h）；不阻塞当前请求
     ctxWaitUntilSafe(env, kv.put(AUTH_SNAPSHOT_KV_KEY, JSON.stringify({ hashes, ips }), { expirationTtl: AUTH_SNAPSHOT_TTL }))
@@ -635,19 +643,27 @@ async function getArtistNameMap(env, ids) {
   return new Map((data || []).map(a => [a.id, a.name]))
 }
 
-/** 批量取贡献者 id → name 映射 */
+/** 批量取贡献者 id → name 映射（账号化口径：走公开 RPC 读 identity.auth_user，
+ *  与前端 api.ts 同源；contributors 表 phase5 归档后 REST 直读会 404，故不再直读表。
+ *  停用账号仍返回昵称，保住已发布作品署名） */
 async function getContributorNameMap(env, ids) {
   const unique = [...new Set(ids)].filter(Boolean)
   if (unique.length === 0) return new Map()
-  const qs = new URLSearchParams({ select: 'id,name', id: `in.(${unique.join(',')})` })
-  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/contributors?${qs}`, {
+  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/get_public_contributor_profiles`, {
+    method: 'POST',
     headers: {
       apikey: env.SUPABASE_ANON_KEY,
       Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
+      'Content-Type': 'application/json',
     },
+    body: JSON.stringify({ ids: unique }),
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
-  if (!res.ok) return new Map()
+  if (!res.ok) {
+    // 降级不阻塞详情/歌词，但必须留日志：署名静默消失时便于定位 RPC/权限故障
+    console.warn('[api] get_public_contributor_profiles failed, contributor names degrade to empty:', res.status)
+    return new Map()
+  }
   const data = await res.json()
   return new Map((data || []).map(c => [c.id, c.name]))
 }

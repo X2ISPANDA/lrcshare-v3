@@ -29,9 +29,21 @@ async function collectDynamicRoutes(env: Record<string, string>): Promise<string
       supabase.from('songs').select('id').eq('status', 'published'),
       supabase.from('artists').select('id').eq('is_show', true),
       supabase.from('albums').select('id'),
-      supabase.from('contributors').select('id'),
+      // 贡献者路径改为账号目录公开 RPC（账号表在 identity schema，构建端不能直查）
+      supabase.rpc('get_public_contributors', { limit_count: null }).select('id'),
       supabase.from('articles').select('slug').eq('status', 'published'),
     ])
+    // 显式暴露每类取数错误：supabase 失败只回 { data: null, error } 不抛错，
+    // 静默 data=null 会让该类预渲染页整批消失且无任何告警（构建仍退出 0）
+    const sources = { songs, artists, albums, contributors, articles }
+    const failed = Object.entries(sources).filter(([, r]) => r.error)
+    for (const [name, r] of failed) {
+      console.error(`[SSG] ${name} 取数失败，该类预渲染页将缺失：`, r.error?.message || r.error)
+    }
+    // 验收构建用严格模式：任一源失败即终止，避免「退出 0 但页面缺失」
+    if ((process.env.SSG_STRICT === 'true' || env.SSG_STRICT === 'true') && failed.length) {
+      throw new Error(`[SSG] 严格模式：${failed.map(([n]) => n).join('/')} 取数失败`)
+    }
     ;(songs.data || []).forEach(s => paths.push(`/song/${s.id}`))
     ;(artists.data || []).forEach(a => paths.push(`/artist/${a.id}`))
     ;(albums.data || []).forEach(a => paths.push(`/album/${a.id}`))
@@ -41,6 +53,8 @@ async function collectDynamicRoutes(env: Record<string, string>): Promise<string
       `[SSG] 动态页面：${songs.data?.length || 0} 歌曲 / ${artists.data?.length || 0} 艺术家 / ${albums.data?.length || 0} 专辑 / ${contributors.data?.length || 0} 贡献者 / ${articles.data?.length || 0} 文章`,
     )
   } catch (e) {
+    // 严格模式必须硬失败：这里兜底降级会吞掉上面的取数错误，导致「退出 0 但页面缺失」
+    if (process.env.SSG_STRICT === 'true' || env.SSG_STRICT === 'true') throw e
     console.warn('[SSG] 数据库不可达，仅预渲染静态页面：', e)
   }
   return paths
@@ -65,6 +79,10 @@ export default defineConfig(({ mode }) => {
       }),
     ],
     resolve: {
+      // 防止 SSG 入口与异步路由把 Vue/Pinia/Vue Router 解析成多个模块实例。
+      // Windows 下 D:/ 与 d:/ 两种模块 ID 曾让 vite-ssg 和业务组件各持有一份
+      // injection symbol，生产水合时分别报读取 '_s' / 'path' 失败。
+      dedupe: ['vue', 'pinia', 'vue-router'],
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },
@@ -84,11 +102,22 @@ export default defineConfig(({ mode }) => {
     },
     // vite-ssg：动态路由实体清单（构建时执行）。
     // paths 含未解析的路由模式（如 song/:id）与空串，需过滤后与实体页合并；
-    // /admin 为纯 SPA 管理后台，排除预渲染。
+    // /admin 与账号相关页面为纯 SPA，排除预渲染，避免固化加载态或私有状态。
     // 站内开发文档（/docs/:slug）：slug 构建期从 sql/ 目录的 md 文件名派生，不依赖数据库。
     ssgOptions: {
       includedRoutes: async paths => [
-        ...paths.filter(p => p && !p.includes(':') && !p.startsWith('/admin')),
+        ...paths.filter(p => {
+          if (!p) return false
+          // vite-ssg 对 '/' 的子路由可能返回 'login'、'account/submit'（无前导斜杠），
+          // 必须先归一化，否则 startsWith('/login') 等排除规则不会命中。
+          const path = p.startsWith('/') ? p : `/${p}`
+          return !path.includes(':') && !path.startsWith('/admin')
+            && path !== '/submit' && path !== '/music-share/submit'
+            && !path.startsWith('/login') && !path.startsWith('/register')
+            && !path.startsWith('/forgot-password') && !path.startsWith('/reset-password')
+            && !path.startsWith('/r/') && !path.startsWith('/verify-email')
+            && path !== '/invite' && !path.startsWith('/account')
+        }),
         ...readdirSync(fileURLToPath(new URL('./sql', import.meta.url)))
           .filter(f => f.endsWith('.md'))
           .map(f => `/docs/${f.replace(/\.md$/, '')}`),
