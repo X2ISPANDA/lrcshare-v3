@@ -99,3 +99,37 @@ export function safeRedirectPath(value, fallback = '/account/submissions') {
     return fallback
   }
 }
+
+/** CORS 预检：better-call 不处理 OPTIONS，由函数层自行应答；白名单复用 trustedOrigins()。 */
+export function preflight(request) {
+  const origin = (request.headers.get('origin') || '').replace(/\/+$/, '')
+  const headers = {
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Headers': request.headers.get('access-control-request-headers') || 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  }
+  if (origin && trustedOrigins().includes(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin
+    headers['Access-Control-Allow-Credentials'] = 'true'
+  }
+  return new Response(null, { status: 204, headers })
+}
+
+/** 用户侧函数统一包装：先应答 OPTIONS 预检，再为受信来源的响应补凭证 CORS 头。 */
+export function userHandler(handler) {
+  return async request => {
+    if (request.method === 'OPTIONS') return preflight(request)
+    const response = await handler(request)
+    const origin = (request.headers.get('origin') || '').replace(/\/+$/, '')
+    if (origin && trustedOrigins().includes(origin)) {
+      response.headers.set('Access-Control-Allow-Origin', origin)
+      response.headers.set('Access-Control-Allow-Credentials', 'true')
+      const vary = response.headers.get('Vary') || ''
+      if (!/(^|,)\s*Origin\s*(,|$)/i.test(vary)) {
+        response.headers.set('Vary', vary ? `${vary}, Origin` : 'Origin')
+      }
+    }
+    return response
+  }
+}

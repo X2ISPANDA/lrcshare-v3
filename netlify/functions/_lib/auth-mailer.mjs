@@ -45,6 +45,26 @@ async function reserveSend(email, purpose) {
   )
 }
 
+/**
+ * 发信前预检频控窗口（只读，不写日志）。
+ * 供调用方在生成一次性令牌之前先行拦截，避免频控拒绝时旧令牌已被作废。
+ */
+export async function assertSendWindow(email, purpose) {
+  const result = await getAuthPool().query(
+    `SELECT 1
+       FROM auth_email_send_log
+      WHERE email_hash = $1 AND purpose = $2
+        AND created_at > now() - make_interval(secs => $3)
+      LIMIT 1`,
+    [emailHash(email), purpose, RESEND_WINDOW_SECONDS],
+  )
+  if (result.rowCount > 0) {
+    const error = new Error('验证邮件发送过于频繁，请稍后再试')
+    error.code = 'AUTH_EMAIL_RATE_LIMITED'
+    throw error
+  }
+}
+
 async function releaseSendReservation(email, purpose) {
   try {
     await getAuthPool().query(
@@ -174,4 +194,22 @@ export async function sendInviteEmailCode({ email, name, code }) {
     await releaseSendReservation(email, 'invite-otp')
     throw error
   }
+}
+
+/**
+ * 历史贡献者激活邮件：收件人是预建账号时填入的真实邮箱，链接为一次性邀请链接。
+ * 发信频控复用 invite-otp 用途（与激活验证码邮件共享同一邮箱 60 秒窗口，
+ * auth_email_send_log.purpose 的 CHECK 无需扩展）。
+ */
+export async function sendInviteActivationEmail({ user, url }) {
+  await sendMail({
+    user,
+    url,
+    purpose: 'invite-otp',
+    subject: '激活你的贡献者账号',
+    title: '激活贡献者账号',
+    intro: `你好，${user.name || '贡献者'}。你是 LrcShare 的历史贡献者，我们已为你预建了账号。点击下方按钮设置登录密码，即可激活账号并接管你的作品归属。`,
+    actionText: '激活账号',
+    note: '链接 30 天内有效，仅可使用一次。如果没收到本邮件，请检查垃圾箱；如有疑问请联系站长 lrcshare@qq.com。如果这不是你本人的操作，请忽略此邮件，不要转发链接。',
+  })
 }

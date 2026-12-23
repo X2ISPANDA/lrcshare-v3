@@ -18,6 +18,7 @@ import {
   json,
   readJsonBody,
   requireVerifiedUser,
+  userHandler,
 } from './_lib/user-http.mjs'
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -49,7 +50,7 @@ async function enforceEmailCheckRate(userId) {
   }
 }
 
-export default async request => {
+export default userHandler(async request => {
   if (request.method !== 'POST') {
     return json({ success: false, error: 'Method not allowed' }, 405)
   }
@@ -114,4 +115,4 @@ export default async request => {
   } catch (error) {
     return handleUserError(error, '邮箱换绑请求失败，请稍后重试')
   }
-}
+})

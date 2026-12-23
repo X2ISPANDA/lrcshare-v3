@@ -11,6 +11,7 @@ import {
   json,
   readJsonBody,
   requireVerifiedUser,
+  userHandler,
 } from './_lib/user-http.mjs'
 
 async function assertBatchOwner(batchId, accountId) {
@@ -30,7 +31,7 @@ async function assertBatchOwner(batchId, accountId) {
   }
 }
 
-export default async request => {
+export default userHandler(async request => {
   if (request.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405)
   try {
     assertSameOrigin(request)
@@ -65,4 +66,4 @@ export default async request => {
   } catch (error) {
     return handleUserError(error, '投稿提交失败，请稍后重试')
   }
-}
+})

@@ -26,7 +26,7 @@
             <h1 class="text-2xl font-bold">激活贡献者账号</h1>
             <p class="text-sm text-gray-500 mt-1">
               {{ invite?.name ? `你好，${invite.name}。` : '你好。' }}
-              请填写真实邮箱并设置登录密码。
+              {{ emailLocked ? '请设置登录密码完成激活。' : '请填写真实邮箱并设置登录密码。' }}
             </p>
           </div>
         </div>
@@ -41,18 +41,23 @@
           </RouterLink>
         </div>
 
-        <form v-else class="space-y-4" @submit.prevent="onActivate">
+        <form v-else class="space-y-4" novalidate @submit.prevent="onActivate">
           <div>
             <label class="block text-sm font-medium mb-1">昵称 / 用户名</label>
             <input
               v-model="form.name"
               type="text"
               required
-              maxlength="50"
+              maxlength="20"
               autocomplete="nickname"
               class="w-full px-3 py-2 border rounded-lg"
+              :class="{ 'border-red-400': nameError }"
               placeholder="公开展示的贡献者名称"
+              @blur="validateName"
+              @input="nameError = ''"
             />
+            <p class="text-xs text-gray-400 mt-1">{{ NICKNAME_HINT }}</p>
+            <p v-if="nameError" class="text-xs text-red-600 mt-1">{{ nameError }}</p>
           </div>
 
           <div>
@@ -64,13 +69,17 @@
               maxlength="254"
               autocomplete="email"
               inputmode="email"
+              :readonly="emailLocked"
               class="w-full px-3 py-2 border rounded-lg"
+              :class="{ 'bg-gray-50 text-gray-500': emailLocked }"
               placeholder="用于接收验证码、登录和密码找回"
             />
-            <p class="text-xs text-gray-400 mt-1">未完成邮箱验证前，邀请账号不能激活或登录。</p>
+            <p class="text-xs text-gray-400 mt-1">
+              {{ emailLocked ? '该邮箱已随邀请邮件确认，无需再次验证。' : '未完成邮箱验证前，邀请账号不能激活或登录。' }}
+            </p>
           </div>
 
-          <div>
+          <div v-if="!emailLocked">
             <label class="block text-sm font-medium mb-1">邮箱验证码</label>
             <div class="flex gap-2">
               <input
@@ -96,30 +105,12 @@
 
           <div>
             <label class="block text-sm font-medium mb-1">设置密码</label>
-            <input
-              v-model="form.password"
-              type="password"
-              required
-              minlength="8"
-              maxlength="128"
-              autocomplete="new-password"
-              class="w-full px-3 py-2 border rounded-lg"
-              placeholder="至少 8 位"
-            />
+            <PasswordInput v-model="form.password" :minlength="8" show-strength placeholder="至少 8 位，含字母和数字" />
           </div>
 
           <div>
             <label class="block text-sm font-medium mb-1">确认密码</label>
-            <input
-              v-model="confirmPassword"
-              type="password"
-              required
-              minlength="8"
-              maxlength="128"
-              autocomplete="new-password"
-              class="w-full px-3 py-2 border rounded-lg"
-              placeholder="再次输入密码"
-            />
+            <PasswordInput v-model="confirmPassword" :minlength="8" placeholder="再次输入密码" />
           </div>
 
           <p v-if="error" class="text-sm text-red-600 leading-6">{{ error }}</p>
@@ -129,7 +120,7 @@
             :disabled="activating || sendingCode"
             class="w-full py-2.5 rounded-lg bg-pink-600 text-white font-medium disabled:opacity-60"
           >
-            {{ activating ? '正在激活…' : '验证邮箱并激活账号' }}
+            {{ activating ? '正在激活…' : (emailLocked ? '设置密码并激活账号' : '验证邮箱并激活账号') }}
           </button>
 
           <p class="text-xs text-gray-400 leading-6 text-center">
@@ -153,6 +144,9 @@ import {
 } from '@/lib/userApi'
 import { authClient, authErrorMessage } from '@/lib/authClient'
 import { useUserAuth } from '@/composables/useUserAuth'
+import PasswordInput from '@/components/auth/PasswordInput.vue'
+import { newPasswordError } from '@/lib/passwordPolicy'
+import { nicknameError, NICKNAME_HINT } from '@/lib/nicknamePolicy'
 
 const route = useRoute()
 const router = useRouter()
@@ -161,7 +155,9 @@ const { refresh } = useUserAuth()
 const checking = ref(true)
 const invalidToken = ref('')
 const invite = ref<InviteInspectData | null>(null)
+const emailLocked = computed(() => !!invite.value && invite.value.emailVerificationRequired === false)
 const error = ref('')
+const nameError = ref('')
 const sendingCode = ref(false)
 const activating = ref(false)
 const countdown = ref(0)
@@ -209,6 +205,7 @@ function isEmailValid(value: string) {
 }
 
 async function onSendCode() {
+  if (emailLocked.value) return
   error.value = ''
   const email = form.email.trim().toLowerCase()
   if (!isEmailValid(email)) {
@@ -228,12 +225,17 @@ async function onSendCode() {
   }
 }
 
+function validateName() {
+  nameError.value = nicknameError(form.name)
+}
+
 function validateForm() {
-  const nameLength = [...form.name.trim()].length
-  if (nameLength < 1 || nameLength > 50) return '昵称长度需为 1-50 个字符'
+  const namePolicyError = nicknameError(form.name)
+  if (namePolicyError) return namePolicyError
   if (!isEmailValid(form.email)) return '请填写有效的邮箱地址'
-  if (!/^\d{6}$/.test(form.code.trim())) return '请输入 6 位邮箱验证码'
-  if (form.password.length < 8 || form.password.length > 128) return '密码长度需为 8-128 位'
+  if (!emailLocked.value && !/^\d{6}$/.test(form.code.trim())) return '请输入 6 位邮箱验证码'
+  const policyError = newPasswordError(form.password)
+  if (policyError) return policyError
   if (form.password !== confirmPassword.value) return '两次输入的密码不一致'
   return ''
 }
@@ -266,7 +268,11 @@ async function onActivate() {
       autoLoginError.value = `激活成功，但自动登录失败：${authErrorMessage(e, '请使用刚设置的邮箱和密码手动登录。')}`
     }
   } catch (e) {
-    error.value = e instanceof UserApiError ? e.message : '激活失败，请检查邀请信息和验证码'
+    if (e instanceof UserApiError && e.code === 'NICKNAME_TAKEN') {
+      nameError.value = e.message
+    } else {
+      error.value = e instanceof UserApiError ? e.message : '激活失败，请检查邀请信息和验证码'
+    }
   } finally {
     activating.value = false
   }
@@ -283,6 +289,7 @@ onMounted(async () => {
     const result = await inspectInvite(form.token)
     invite.value = result.data
     form.name = result.data.name || ''
+    form.email = result.data.email || ''
   } catch (e) {
     invalidToken.value = e instanceof UserApiError ? e.message : '邀请链接检查失败，请稍后重试。'
   } finally {

@@ -24,6 +24,18 @@ export const changelog: ChangelogDate[] = [
     "date": "2026-12-23",
     "entries": [
       {
+        "title": "账号注册与激活安全加固",
+        "body": "注册接入 Cloudflare Turnstile 人机验证，缺少验证、验证失败或验证服务异常时均拒绝注册；设置新密码统一要求 8–128 位且同时包含字母和数字，覆盖注册、邀请激活、重置与改密；昵称全量唯一（大小写不敏感、忽略首尾空格），注册、邀请激活、保存资料均先查重，并以唯一索引兜底并发抢注。相关数据库迁移需按版本在 Supabase 执行。"
+      },
+      {
+        "title": "邀请激活支持邮件直达免验证码",
+        "body": "后台直接向贡献者本人邮箱发送邀请时，点击链接即证明邮箱所有权：激活页邮箱预填只读、只需设置密码，不再要求填写邮箱和验证码；手动私发的邀请链接保持原流程。相关数据库迁移需按版本在 Supabase 执行。"
+      },
+      {
+        "title": "修复跨子域调用账号接口的预检失败",
+        "body": "账号、投稿、评论等 12 个云函数补齐 OPTIONS 预检应答，并为受信来源统一附加允许携带凭证的跨域头；主站页面跨子域调用认证接口时，登录态不再因预检 404 而无法建立。"
+      },
+      {
         "title": "数据库灾备补齐评论、API Key、封禁表与账号库",
         "body": "冷备与每小时热备新增 comments、comment_likes、api_keys、banned_ips 四张表；配置 IDENTITY_DATABASE_URL 后 identity 账号库随同一备份包导出与恢复（未配置时明确跳过并告警，public 备份不受影响）；新增 export_identity_schema() 导出 identity 建表/RLS/授权，--schema 恢复同步重建 identity。相关函数需按版本在 Supabase 执行。"
       },

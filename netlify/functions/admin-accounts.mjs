@@ -1,18 +1,19 @@
 /**
  * POST /api/admin/accounts
- * action: list | update | contact-emails | profile-update | profile-clear | legacy-list | invite-create | invite-revoke
+ * action: list | update | contact-emails | profile-update | profile-clear | legacy-list | invite-create | invite-send-email | invite-revoke
  * Supabase 管理员专用：维护作者目录、标签、账号展示资料和邀请激活。
  * 不返回邮箱（contact-emails 仅供审核通知取件）、密码哈希、会话或完整联系方式。
  */
 import { getAuthPool } from './_lib/auth-db.mjs'
 import { assertSupabaseAdmin } from './admin-auth-users.mjs'
-import { handleUserError, json, readJsonBody } from './_lib/user-http.mjs'
+import { handleUserError, json, readJsonBody, userHandler } from './_lib/user-http.mjs'
 import { validateContact } from './_lib/contact-value.mjs'
 import { invalidatePublicProfiles } from './_lib/comments-store.mjs'
 import {
   createInviteToken,
   revokeActiveInvitesForUser,
 } from './_lib/invite-store.mjs'
+import { assertSendWindow, sendInviteActivationEmail } from './_lib/auth-mailer.mjs'
 
 function cleanTags(value) {
   if (!Array.isArray(value)) return null
@@ -39,7 +40,7 @@ function buildInviteUrl(rawToken) {
   return `${base}/invite?token=${encodeURIComponent(rawToken)}`
 }
 
-export default async request => {
+export default userHandler(async request => {
   if (request.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405)
   try {
     const adminUser = await assertSupabaseAdmin(request)
@@ -146,6 +147,90 @@ export default async request => {
           status: 'invited',
           inviteUrl: buildInviteUrl(invite.token),
           expiresAt: invite.expiresAt,
+        },
+      })
+    }
+
+    if (body.action === 'invite-send-email') {
+      // 与 invite-create 同逻辑生成邀请，并直接向预建账号的真实邮箱发送激活邮件。
+      // 入参沿用 contributor_id 键名（前端历史调用），语义已是账号 ID
+      const accountId = String(body.account_id || body.contributor_id || '').trim()
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(accountId)) {
+        return json({ success: false, code: 'INVALID_ACCOUNT_ID', error: '账号 ID 无效' }, 400)
+      }
+
+      const accountResult = await pool.query(
+        `SELECT id, status, email, name
+           FROM identity.auth_user
+          WHERE id = $1`,
+        [accountId],
+      )
+      if (accountResult.rowCount !== 1) {
+        return json({ success: false, code: 'ACCOUNT_NOT_FOUND', error: '账号不存在' }, 404)
+      }
+      const account = accountResult.rows[0]
+
+      if (account.status === 'active') {
+        return json({ success: false, code: 'INVITE_ACCOUNT_ACTIVE', error: '该账号已激活，无需发送激活邮件' }, 409)
+      }
+      if (account.status === 'disabled') {
+        return json({ success: false, code: 'INVITE_ACCOUNT_DISABLED', error: '该账号已停用，不能发送激活邮件' }, 409)
+      }
+      if (account.status !== 'invited') {
+        return json({ success: false, code: 'INVITE_NOT_PENDING', error: '只有待激活账号可以发送激活邮件' }, 409)
+      }
+
+      // 无邮箱贡献者预建时使用 <id>@legacy.invalid 占位，不能收信，只能私发邀请链接。
+      const email = String(account.email || '').trim().toLowerCase()
+      if (!email || email.endsWith('@legacy.invalid') || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return json({ success: false, code: 'INVITE_EMAIL_MISSING', error: '该贡献者没有真实邮箱，请使用「生成邀请链接」私发' }, 400)
+      }
+
+      // 先预检频控再生成邀请：避免 429 拒绝时已作废旧链接，导致上一封邮件里的链接失效。
+      try {
+        await assertSendWindow(email, 'invite-otp')
+      } catch (error) {
+        if (error?.code === 'AUTH_EMAIL_RATE_LIMITED') {
+          return json({ success: false, code: 'INVITE_EMAIL_RATE_LIMITED', error: '激活邮件发送过于频繁，请稍后再试' }, 429)
+        }
+        throw error
+      }
+
+      await revokeActiveInvitesForUser(account.id)
+      const invite = await createInviteToken({
+        userId: account.id,
+        createdBy: adminUser.id || null,
+        sentToEmail: email,
+      })
+      await pool.query(
+        `UPDATE identity.auth_user
+            SET invite_sent_at = now(),
+                "updatedAt" = now()
+          WHERE id = $1`,
+        [account.id],
+      )
+
+      try {
+        await sendInviteActivationEmail({
+          user: { email, name: account.name },
+          url: buildInviteUrl(invite.token),
+        })
+      } catch (error) {
+        // 发信失败不作废已生成的邀请：重试会自动作废旧链接重新生成；频控已在 mailer 内释放。
+        if (error?.code === 'AUTH_EMAIL_RATE_LIMITED') {
+          return json({ success: false, code: 'INVITE_EMAIL_RATE_LIMITED', error: '激活邮件发送过于频繁，请稍后再试' }, 429)
+        }
+        console.error('[admin-accounts] invite-send-email failed:', error?.message || error)
+        return json({ success: false, code: 'INVITE_EMAIL_SEND_FAILED', error: '激活邮件发送失败，请稍后重试' }, 502)
+      }
+
+      const [localPart, domain] = email.split('@')
+      return json({
+        success: true,
+        data: {
+          accountId: account.id,
+          expiresAt: invite.expiresAt,
+          to: `${localPart.slice(0, 1)}***@${domain}`,
         },
       })
     }
@@ -283,4 +368,4 @@ export default async request => {
     }
     return handleUserError(error, '账号管理服务暂时不可用')
   }
-}
+})

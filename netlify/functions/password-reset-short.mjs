@@ -5,22 +5,25 @@
  */
 import { getAuth } from './_lib/auth.mjs'
 import { consumeEmailLink } from './_lib/email-link-ticket.mjs'
+import { passwordPolicyError } from './_lib/password-policy.mjs'
 import {
   assertSameOrigin,
   handleUserError,
   json,
   readJsonBody,
+  userHandler,
 } from './_lib/user-http.mjs'
 
-export default async request => {
+export default userHandler(async request => {
   if (request.method !== 'POST') {
     return json({ success: false, error: 'Method not allowed' }, 405)
   }
   try {
     assertSameOrigin(request)
     const body = await readJsonBody(request, 16 * 1024)
-    if (typeof body.newPassword !== 'string' || body.newPassword.length < 8 || body.newPassword.length > 128) {
-      return json({ success: false, code: 'INVALID_PASSWORD', error: '密码长度需为 8–128 位' }, 400)
+    const policyError = passwordPolicyError(body.newPassword)
+    if (policyError) {
+      return json({ success: false, code: policyError.code, error: policyError.message }, 400)
     }
     const token = await consumeEmailLink(body.code, request, 'reset-password')
     await getAuth().api.resetPassword({
@@ -46,4 +49,4 @@ export default async request => {
     }
     return handleUserError(error, '密码重置失败，请重新申请重置邮件')
   }
-}
+})

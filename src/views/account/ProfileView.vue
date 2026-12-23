@@ -24,7 +24,9 @@
 
       <el-form label-position="top" :disabled="loading || saving">
         <el-form-item label="昵称" required>
-          <el-input v-model="form.name" maxlength="100" show-word-limit />
+          <el-input v-model="form.name" maxlength="20" show-word-limit @blur="validateProfileName" @input="nameError = ''" />
+          <p class="text-xs text-gray-400 mt-1 mb-0">{{ NICKNAME_HINT }}</p>
+          <p v-if="nameError" class="text-xs text-red-600 mt-1 mb-0">{{ nameError }}</p>
         </el-form-item>
         <el-form-item label="QQ 号（选填）">
           <el-input v-model="form.qq_number" maxlength="12" placeholder="5–12 位数字；留空使用默认头像" inputmode="numeric" />
@@ -77,7 +79,7 @@
           <el-input v-model="passwordForm.currentPassword" type="password" show-password maxlength="128" autocomplete="current-password" placeholder="请输入当前正在使用的密码" />
         </el-form-item>
         <el-form-item label="新密码" required>
-          <el-input v-model="passwordForm.newPassword" type="password" show-password maxlength="128" autocomplete="new-password" placeholder="至少 8 位，最长 128 位" />
+          <el-input v-model="passwordForm.newPassword" type="password" show-password maxlength="128" autocomplete="new-password" placeholder="至少 8 位，需含字母和数字，最长 128 位" />
         </el-form-item>
         <el-form-item label="确认新密码" required>
           <el-input v-model="passwordForm.confirmPassword" type="password" show-password maxlength="128" autocomplete="new-password" placeholder="再次输入新密码" @keyup.enter="submitPassword" />
@@ -153,6 +155,8 @@ import { useUserAuth } from '@/composables/useUserAuth'
 import { authClient, authErrorMessage } from '@/lib/authClient'
 import { CONTACT_TYPES, contactLabel, contactPlaceholder, contactValueError } from '@/lib/constants'
 import { userFetch } from '@/lib/userApi'
+import { newPasswordError } from '@/lib/passwordPolicy'
+import { nicknameError, NICKNAME_HINT } from '@/lib/nicknamePolicy'
 
 interface ProfileResponse {
   id: string
@@ -190,6 +194,7 @@ const accountEmail = ref('')
 const accountEmailVerified = ref(false)
 const inviteJustActivated = ref(false)
 const serverImage = ref<string | null>(null)
+const nameError = ref('')
 
 // 邀请激活成功跳转携带 ?invited=1：展示一次性提示，并立刻清掉地址栏参数，避免刷新重复出现。
 if (route.query.invited === '1') {
@@ -238,9 +243,17 @@ async function load() {
   }
 }
 
+function validateProfileName() {
+  nameError.value = nicknameError(form.name)
+}
+
 async function save() {
   const name = form.name.trim()
-  if (!name) return ElMessage.warning('请填写昵称')
+  const namePolicyError = nicknameError(form.name)
+  if (namePolicyError) {
+    nameError.value = namePolicyError
+    return ElMessage.warning(namePolicyError)
+  }
   if (form.qq_number && !/^\d{5,12}$/.test(form.qq_number)) return ElMessage.warning('QQ 号需为 5–12 位数字')
   const contactValue: Record<string, string> = {}
   for (const type of CONTACT_TYPES) {
@@ -262,7 +275,12 @@ async function save() {
     updateUser({ name: result.data.name, image: result.data.image })
     ElMessage.success('资料已保存')
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : '保存失败')
+    if ((e as { code?: string })?.code === 'NICKNAME_TAKEN') {
+      nameError.value = e instanceof Error ? e.message : '该昵称已被使用，请换一个'
+      ElMessage.warning(nameError.value)
+    } else {
+      ElMessage.error(e instanceof Error ? e.message : '保存失败')
+    }
   } finally {
     saving.value = false
   }
@@ -304,8 +322,9 @@ async function submitPassword() {
     passwordError.value = '请输入当前密码。'
     return
   }
-  if (newPassword.length < 8 || newPassword.length > 128) {
-    passwordError.value = '新密码长度需为 8–128 位。'
+  const policyError = newPasswordError(newPassword)
+  if (policyError) {
+    passwordError.value = policyError
     return
   }
   if (newPassword !== passwordForm.confirmPassword) {

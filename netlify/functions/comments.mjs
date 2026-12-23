@@ -20,6 +20,7 @@ import {
   json,
   readJsonBody,
   requireVerifiedUser,
+  userHandler,
 } from './_lib/user-http.mjs'
 
 const ROOT_PAGE_MAX = 30
@@ -145,7 +146,7 @@ async function writeComment(request) {
   return json({ success: false, error: '不支持的评论操作' }, 400)
 }
 
-export default async request => {
+export default userHandler(async request => {
   try {
     if (request.method === 'GET') return await readComments(request)
     if (request.method === 'POST') return await writeComment(request)
@@ -153,4 +154,4 @@ export default async request => {
   } catch (error) {
     return handleUserError(normalizeCommentError(error), '评论服务暂时不可用')
   }
-}
+})

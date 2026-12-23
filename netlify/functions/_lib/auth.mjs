@@ -3,8 +3,12 @@
  * 表名与 sql/29-better-auth-neon.sql 保持一致。
  */
 import { betterAuth } from 'better-auth'
+import { captcha } from 'better-auth/plugins'
+import { createAuthMiddleware, APIError } from 'better-auth/api'
 import { twoFactor } from 'better-auth/plugins/two-factor'
 import { getAuthPool } from './auth-db.mjs'
+import { passwordPolicyError } from './password-policy.mjs'
+import { nicknamePolicyError, assertNicknameAvailable } from './nickname-policy.mjs'
 import { sendChangeEmailEmail, sendResetPasswordEmail, sendVerificationEmail } from './auth-mailer.mjs'
 import { createEmailLinkCode, saveEmailLink, saveVerificationLink } from './email-link-ticket.mjs'
 
@@ -139,7 +143,45 @@ export function getAuth() {
       updateAge: 60 * 60 * 24,
       cookieCache: { enabled: true, maxAge: 5 * 60 },
     },
+    hooks: {
+      // 新密码复杂度统一校验：注册/重置/改密三条写入路径（登录旧密码不受影响）。
+      before: createAuthMiddleware(async (ctx) => {
+        // 注册昵称统一策略（与邀请激活/本人资料保存同一套规则）。
+        if (ctx.path === '/sign-up/email') {
+          const nameError = nicknamePolicyError(ctx.body?.name)
+          if (nameError) {
+            throw new APIError('BAD_REQUEST', { message: nameError.message, code: nameError.code })
+          }
+          // 昵称全量唯一查重（注册无排除自身）；并发漏判由 sql/45 唯一索引兜底。
+          try {
+            await assertNicknameAvailable(ctx.body?.name)
+          } catch (error) {
+            if (error?.code === 'NICKNAME_TAKEN') {
+              throw new APIError('CONFLICT', { message: error.message, code: error.code })
+            }
+            throw error
+          }
+        }
+        const field = ctx.path === '/sign-up/email'
+          ? 'password'
+          : (ctx.path === '/reset-password' || ctx.path === '/change-password') ? 'newPassword' : null
+        if (!field) return
+        const policyError = passwordPolicyError(ctx.body?.[field])
+        if (policyError) {
+          throw new APIError('BAD_REQUEST', { message: policyError.message, code: policyError.code })
+        }
+      }),
+    },
+    // 让底层错误（含昵称唯一索引并发冲突 23505）抛出到 netlify/functions/auth.mjs
+    // 统一边界处理；APIError 仍由 better-call 转成对应 4xx 响应，行为不变。
+    onAPIError: { throw: true },
     plugins: [
+      // 注册必须通过 Cloudflare Turnstile 人机验证（严格模式：缺 token 400 / 验证失败 403 / 服务异常 fail-closed）。
+      captcha({
+        provider: 'cloudflare-turnstile',
+        secretKey: process.env.TURNSTILE_SECRET_KEY,
+        endpoints: ['/sign-up/email'],
+      }),
       twoFactor({
         issuer: 'LrcShare',
         twoFactorTable: 'auth_two_factor',

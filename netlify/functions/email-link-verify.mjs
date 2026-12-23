@@ -10,9 +10,10 @@ import {
   handleUserError,
   json,
   readJsonBody,
+  userHandler,
 } from './_lib/user-http.mjs'
 
-export default async request => {
+export default userHandler(async request => {
   if (request.method !== 'POST') {
     return json({ success: false, error: 'Method not allowed' }, 405)
   }
@@ -34,4 +35,4 @@ export default async request => {
   } catch (error) {
     return handleUserError(error, '验证链接暂时无法使用，请稍后重试或重新发送验证邮件')
   }
-}
+})

@@ -356,7 +356,7 @@ export const adminApi = {
   /**
    * 调用管理员账号服务（/api/admin/accounts → netlify/functions/admin-accounts.mjs）。
    * 账号资料位于 identity schema，浏览器角色没有读写权限，必须经服务端白名单接口。
-   * @param body action: list | update | contact-emails | profile-update | profile-clear | legacy-list | invite-create | invite-revoke
+   * @param body action: list | update | contact-emails | profile-update | profile-clear | legacy-list | invite-create | invite-send-email | invite-revoke
    */
   async callAdminAccounts<T = any>(body: Record<string, unknown>): Promise<T> {
     const { data: { session } } = await supabase.auth.getSession()

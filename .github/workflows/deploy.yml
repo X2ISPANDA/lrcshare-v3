@@ -5,7 +5,8 @@
 #      VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY / VITE_MAIL_BASE（Netlify 邮件站点地址）
 #      VITE_IMAGE_BACKUP_URL（阿里云 FC 图片灾备转存服务地址，留空则跳过自动转存）
 #      VITE_TURNSTILE_SITE_KEY（注册人机验证 site key，账号体系必需）
-#      VITE_AUTH_BASE（跨域时函数 Origin，如 https://api.lrcshare.com；同域留空）
+#      VITE_AUTH_BASE（跨域时函数 Origin，如 https://mail.lrcshare.com；同域留空。
+#      注意：api.lrcshare.com 已被开放 API Worker 占用，不可用作函数域）
 name: Deploy to GitHub Pages
 
 on:

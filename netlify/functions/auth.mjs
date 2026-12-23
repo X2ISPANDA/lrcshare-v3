@@ -3,11 +3,20 @@
  * netlify.toml 将 /api/auth/* 重写到本函数。
  */
 import { getAuth } from './_lib/auth.mjs'
+import { NICKNAME_TAKEN_MESSAGE, NICKNAME_UNIQUE_INDEX } from './_lib/nickname-policy.mjs'
+import { userHandler } from './_lib/user-http.mjs'
 
-export default async request => {
+export default userHandler(async request => {
   try {
     return await getAuth().handler(request)
   } catch (error) {
+    // 注册昵称并发兜底：查重通过后另一请求抢先写入，唯一索引冲突归因为昵称占用。
+    if (error?.code === '23505' && error?.constraint === NICKNAME_UNIQUE_INDEX) {
+      return Response.json(
+        { code: 'NICKNAME_TAKEN', message: NICKNAME_TAKEN_MESSAGE },
+        { status: 409, headers: { 'Cache-Control': 'no-store' } },
+      )
+    }
     if (error?.code === 'AUTH_EMAIL_RATE_LIMITED') {
       return Response.json(
         { code: 'EMAIL_RATE_LIMITED', message: error.message },
@@ -28,4 +37,4 @@ export default async request => {
       { status: 500, headers: { 'Cache-Control': 'no-store' } },
     )
   }
-}
+})

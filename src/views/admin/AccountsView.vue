@@ -98,7 +98,7 @@
             class="flex-1 min-w-[280px]"
             type="info"
             :closable="false"
-            title="邀请链接有效期 30 天，一次性使用；对方必须填写并验证真实邮箱、设置密码后才能激活。"
+            title="邀请链接有效期 30 天，一次性使用；邮件邀请只需设置密码即可激活，私发链接需填写并验证真实邮箱、设置密码。"
           />
           <div class="flex gap-2">
             <el-input v-model="legacyQuery" placeholder="贡献者名称 / ID" clearable style="width: 240px" @keyup.enter="loadLegacy" />
@@ -134,8 +134,17 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="230">
+            <el-table-column label="操作" width="320">
               <template #default="{ row }">
+                <el-button
+                  v-if="row.has_legacy_email && row.account_status === 'invited'"
+                  type="success"
+                  size="small"
+                  :loading="sendingEmailId === row.id"
+                  @click="sendActivationEmail(row as LegacyContributor)"
+                >
+                  发送激活邮件
+                </el-button>
                 <el-button
                   type="primary"
                   size="small"
@@ -178,6 +187,15 @@
               </div>
               <div v-if="row.account_id" class="mt-1 text-xs text-gray-400 break-all">{{ row.account_id }}</div>
               <div class="mt-2 flex flex-wrap justify-end gap-2">
+                <el-button
+                  v-if="row.has_legacy_email && row.account_status === 'invited'"
+                  type="success"
+                  size="small"
+                  :loading="sendingEmailId === row.id"
+                  @click="sendActivationEmail(row as LegacyContributor)"
+                >
+                  发送激活邮件
+                </el-button>
                 <el-button
                   type="primary"
                   size="small"
@@ -279,6 +297,7 @@ const legacyLoading = ref(false)
 const legacyLoaded = ref(false)
 const generatingId = ref('')
 const revokingId = ref('')
+const sendingEmailId = ref('')
 const inviteDialog = ref(false)
 const inviteUrl = ref('')
 const inviteExpires = ref('')
@@ -357,6 +376,31 @@ async function createInvite(row: LegacyContributor) {
     ElMessage.error(e instanceof Error ? e.message : '生成邀请失败')
   } finally {
     generatingId.value = ''
+  }
+}
+
+async function sendActivationEmail(row: LegacyContributor) {
+  if (row.invite_active) {
+    try {
+      await ElMessageBox.confirm(
+        '该贡献者已有有效邀请。发送激活邮件会重新生成邀请并立即作废旧链接，是否继续？',
+        '发送激活邮件',
+        { confirmButtonText: '发送', cancelButtonText: '取消', type: 'warning' },
+      )
+    } catch {
+      return
+    }
+  }
+
+  sendingEmailId.value = row.id
+  try {
+    const data = await request({ action: 'invite-send-email', account_id: row.account_id || row.id })
+    ElMessage.success(`激活邮件已发送至 ${data.to}`)
+    await loadLegacy()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '发送激活邮件失败')
+  } finally {
+    sendingEmailId.value = ''
   }
 }
 

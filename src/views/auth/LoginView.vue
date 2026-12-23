@@ -16,13 +16,23 @@
             <label class="font-medium">密码</label>
             <RouterLink to="/forgot-password" class="text-pink-600">忘记密码？</RouterLink>
           </div>
-          <input v-model="password" type="password" required autocomplete="current-password" class="w-full px-3 py-2 border rounded-lg" />
+          <PasswordInput v-model="password" autocomplete="current-password" />
         </div>
         <p v-if="error" class="text-sm text-red-600">{{ error }}</p>
         <button :disabled="loading" class="w-full py-2.5 rounded-lg bg-pink-600 text-white font-medium disabled:opacity-60">
           {{ loading ? '登录中…' : '登录' }}
         </button>
       </form>
+
+      <div v-if="mode === 'password'" class="mt-5 rounded-xl border border-pink-100 bg-pink-50 px-4 py-3 text-sm leading-6 text-gray-600">
+        <p class="mb-1 font-medium text-pink-700">历史贡献者？</p>
+        <p>
+          如果您是历史贡献者且曾在本站留下邮箱，请查收收件箱（含垃圾箱）中的 LrcShare 激活邮件，点击邮件中的链接设置密码即可激活账号。
+          未留下邮箱或找不到激活邮件，请邮件联系站长
+          <a href="mailto:lrcshare@qq.com" class="font-medium text-pink-600 hover:underline">lrcshare@qq.com</a>
+          获取激活链接。
+        </p>
+      </div>
 
       <form v-else class="space-y-4" @submit.prevent="onVerifyTwoFactor">
         <div class="rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-600">
@@ -103,6 +113,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { authClient, authErrorMessage } from '@/lib/authClient'
 import { useUserAuth } from '@/composables/useUserAuth'
 import { safeRedirect } from '@/lib/redirect'
+import PasswordInput from '@/components/auth/PasswordInput.vue'
 
 interface SignInTwoFactorData {
   twoFactorRedirect?: boolean

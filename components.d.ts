@@ -75,6 +75,7 @@ declare module 'vue' {
     MusicShareCardGrid: typeof import('./src/components/music/MusicShareCardGrid.vue')['default']
     MusicSoundcloudPlayer: typeof import('./src/components/music/player/MusicSoundcloudPlayer.vue')['default']
     MusicYoutubePlayer: typeof import('./src/components/music/player/MusicYoutubePlayer.vue')['default']
+    PasswordInput: typeof import('./src/components/auth/PasswordInput.vue')['default']
     RewardModal: typeof import('./src/components/common/RewardModal.vue')['default']
     RichContentView: typeof import('./src/components/common/RichContentView.vue')['default']
     RichTextToolbar: typeof import('./src/components/admin/RichTextToolbar.vue')['default']

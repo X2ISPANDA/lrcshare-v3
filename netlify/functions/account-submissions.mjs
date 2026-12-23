@@ -3,7 +3,7 @@
  * 只返回当前 Better Auth 账号自己的投稿摘要。
  */
 import { supabaseRest } from './_lib/supabase-rest.mjs'
-import { handleUserError, json, requireVerifiedUser } from './_lib/user-http.mjs'
+import { handleUserError, json, requireVerifiedUser, userHandler } from './_lib/user-http.mjs'
 
 const PAGE_SIZE_MAX = 50
 const STATUS = new Set(['pending', 'approved', 'rejected', 'withdrawn'])
@@ -18,7 +18,7 @@ function textOrNull(value, max = 2000) {
   return value.slice(0, max)
 }
 
-export default async request => {
+export default userHandler(async request => {
   if (request.method !== 'GET') return json({ success: false, error: 'Method not allowed' }, 405)
   try {
     const session = await requireVerifiedUser(request, { requireEmail: false })
@@ -105,4 +105,4 @@ export default async request => {
   } catch (error) {
     return handleUserError(error, '读取我的投稿失败，请稍后重试')
   }
-}
+})

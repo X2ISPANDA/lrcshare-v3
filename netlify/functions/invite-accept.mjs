@@ -3,9 +3,9 @@
  *
  * POST /api/invite/accept
  * action:
- *   inspect   检查一次性邀请令牌
- *   send-code 向受邀人填写的真实邮箱发送 6 位验证码
- *   activate  校验验证码并设置昵称/密码，激活预建账号
+ *   inspect   检查一次性邀请令牌（邮件直达邀请返回收件邮箱并标记免验证）
+ *   send-code 向受邀人填写的真实邮箱发送 6 位验证码（邮件直达邀请不需要）
+ *   activate  设置昵称/密码激活预建账号；邮件直达邀请免验证码，私发邀请校验验证码
  *
  * 本接口不建立登录会话；激活成功后由前端调用 Better Auth 登录接口。
  */
@@ -15,9 +15,12 @@ import {
   handleUserError,
   json,
   readJsonBody,
+  userHandler,
 } from './_lib/user-http.mjs'
 import { sendInviteEmailCode } from './_lib/auth-mailer.mjs'
 import { getAuthPool } from './_lib/auth-db.mjs'
+import { passwordPolicyError } from './_lib/password-policy.mjs'
+import { nicknamePolicyError } from './_lib/nickname-policy.mjs'
 import {
   activateInviteWithCode,
   createInviteEmailCode,
@@ -28,32 +31,19 @@ import {
   normalizeInviteEmail,
 } from './_lib/invite-store.mjs'
 
-const NAME_MIN = 1
-const NAME_MAX = 50
-const PASSWORD_MIN = 8
-const PASSWORD_MAX = 128
 const RESEND_SECONDS = 60
 
 function validateName(value) {
   const name = String(value || '').trim()
-  const length = [...name].length
-  if (length < NAME_MIN || length > NAME_MAX) {
-    const error = new Error(`昵称长度需为 ${NAME_MIN}-${NAME_MAX} 个字符`)
-    error.status = 400
-    error.code = 'INVALID_NAME'
-    throw error
-  }
+  const policyError = nicknamePolicyError(name)
+  if (policyError) throw policyError
   return name
 }
 
 function validatePassword(value) {
   const password = String(value || '')
-  if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
-    const error = new Error(`密码长度需为 ${PASSWORD_MIN}-${PASSWORD_MAX} 位`)
-    error.status = 400
-    error.code = 'INVALID_PASSWORD'
-    throw error
-  }
+  const policyError = passwordPolicyError(password)
+  if (policyError) throw policyError
   return password
 }
 
@@ -76,20 +66,25 @@ async function assertEmailAvailableForInvite(invite, email) {
 
 async function inspect(body) {
   const invite = await getActiveInviteByToken(body.token)
+  const emailDelivered = !!invite.sent_to_email
   return json({
     success: true,
     data: {
       name: invite.name || '',
       avatar: invite.image || '',
       expiresAt: invite.expires_at,
-      emailRequired: true,
-      emailVerificationRequired: true,
+      email: invite.sent_to_email || '',
+      emailRequired: !emailDelivered,
+      emailVerificationRequired: !emailDelivered,
     },
   })
 }
 
 async function sendCode(body) {
   const invite = await getActiveInviteByToken(body.token)
+  if (invite.sent_to_email) {
+    return json({ success: false, code: 'EMAIL_CODE_NOT_REQUIRED', error: '该邀请已通过邮件确认邮箱，无需验证码' }, 400)
+  }
   const email = normalizeInviteEmail(body.email)
   if (!isValidInviteEmail(email)) {
     return json({ success: false, code: 'INVALID_EMAIL', error: '请填写有效的邮箱地址' }, 400)
@@ -152,7 +147,7 @@ async function activate(body) {
   })
 }
 
-export default async function handler(request) {
+async function handler(request) {
   if (request.method !== 'POST') {
     return json({ success: false, code: 'METHOD_NOT_ALLOWED', error: '仅支持 POST' }, 405)
   }
@@ -173,3 +168,5 @@ export default async function handler(request) {
     return handleUserError(error, '邀请激活服务暂时不可用，请稍后重试')
   }
 }
+
+export default userHandler(handler)

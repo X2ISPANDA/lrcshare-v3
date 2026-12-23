@@ -62,6 +62,7 @@ export interface InviteInspectData {
   name: string
   avatar: string
   expiresAt: string
+  email: string
   emailRequired: boolean
   emailVerificationRequired: boolean
 }

@@ -4,7 +4,7 @@
  * 不返回密码、会话、连接串或完整账号目录。
  */
 import { getAuthPool } from './_lib/auth-db.mjs'
-import { readJsonBody, json } from './_lib/user-http.mjs'
+import { readJsonBody, json, userHandler } from './_lib/user-http.mjs'
 
 export async function assertSupabaseAdmin(request) {
   const token = String(request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim()
@@ -24,7 +24,7 @@ export async function assertSupabaseAdmin(request) {
   }
 }
 
-export default async request => {
+export default userHandler(async request => {
   if (request.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405)
   try {
     if (!await assertSupabaseAdmin(request)) {
@@ -56,4 +56,4 @@ export default async request => {
     console.error('[admin-auth-users]', error?.message || 'unknown')
     return json({ success: false, error: '读取账号信息失败' }, 500)
   }
-}
+})

@@ -30,13 +30,15 @@ export function authErrorMessage(error: unknown, fallback = '操作失败，请�
   if (!message) return fallback
   const map: Record<string, string> = {
     'Invalid email or password': '邮箱或密码错误',
-    'User already exists': '该邮箱已注册，请直接登录',
+    'User already exists. Use another email.': '该邮箱已注册，请直接登录',
     'Email not verified': '请先验证邮箱',
     'Password too short': '密码至少需要 8 位',
     'Password too long': '密码过长',
     'Invalid token': '链接无效或已过期，请重新申请',
     'Token expired': '链接已过期，请重新申请',
-    'Too many requests': '操作过于频繁，请稍后再试',
+    'Too many requests. Please try again later.': '操作过于频繁，请稍后再试',
+    'Captcha verification failed': '人机验证未通过，请重试',
+    'Missing CAPTCHA response': '请先完成人机验证',
   }
   return map[message] || message
 }

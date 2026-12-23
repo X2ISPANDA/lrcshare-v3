@@ -8,12 +8,14 @@
 import { getAuthPool } from './_lib/auth-db.mjs'
 import { invalidatePublicProfiles } from './_lib/comments-store.mjs'
 import { validateContact } from './_lib/contact-value.mjs'
+import { nicknamePolicyError, assertNicknameAvailable, isNicknameUniqueViolation, nicknameTakenError } from './_lib/nickname-policy.mjs'
 import {
   assertSameOrigin,
   handleUserError,
   json,
   readJsonBody,
   requireVerifiedUser,
+  userHandler,
 } from './_lib/user-http.mjs'
 
 function publicProfile(row, includePrivate = false) {
@@ -51,7 +53,7 @@ async function loadUser(accountId) {
   return result.rows[0] || null
 }
 
-export default async request => {
+export default userHandler(async request => {
   try {
     if (request.method !== 'GET' && request.method !== 'PUT') {
       return json({ success: false, error: 'Method not allowed' }, 405)
@@ -72,9 +74,12 @@ export default async request => {
 
     const body = await readJsonBody(request, 64 * 1024)
     const name = typeof body.name === 'string' ? body.name.trim() : ''
-    if (!name || name.length > 100) {
-      return json({ success: false, error: '昵称需为 1–100 个字符' }, 400)
+    const nameError = nicknamePolicyError(name)
+    if (nameError) {
+      return json({ success: false, error: nameError.message, code: nameError.code }, 400)
     }
+    // 昵称全量唯一查重（排除自身账号，允许保留原昵称）；并发漏判由唯一索引兜底。
+    await assertNicknameAvailable(name, accountId)
     const bio = typeof body.bio === 'string' ? body.bio.trim() : ''
     if (bio.length > 5000) return json({ success: false, error: '简介不能超过 5000 字' }, 400)
     const qqNumber = typeof body.qq_number === 'string' ? body.qq_number.trim() : ''
@@ -88,7 +93,9 @@ export default async request => {
     }
     const contacts = validateContact(body.contact_value)
 
-    const result = await getAuthPool().query(
+    let result
+    try {
+      result = await getAuthPool().query(
       `UPDATE auth_user
           SET name = $2,
               bio = $3,
@@ -104,11 +111,15 @@ export default async request => {
                   show_in_contributors, notify_comment_reply, contributor_legacy_id, status`,
       [accountId, name, bio, publicBio, JSON.stringify(contacts), publicContact, qqNumber || null,
         typeof body.notify_comment_reply === 'boolean' ? body.notify_comment_reply : null],
-    )
+      )
+    } catch (error) {
+      if (isNicknameUniqueViolation(error)) throw nicknameTakenError()
+      throw error
+    }
     if (!result.rowCount) return json({ success: false, error: '账号不存在' }, 404)
     invalidatePublicProfiles([accountId])
     return json({ success: true, data: publicProfile(result.rows[0], true) })
   } catch (error) {
     return handleUserError(error, '账号资料服务暂时不可用')
   }
-}
+})

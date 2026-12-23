@@ -4,7 +4,7 @@
  */
 import { assertSupabaseAdmin } from './admin-auth-users.mjs'
 import { attachProfiles, normalizeCommentError, normalizeThreadPath, parseUuid, rest } from './_lib/comments-store.mjs'
-import { handleUserError, json, readJsonBody } from './_lib/user-http.mjs'
+import { handleUserError, json, readJsonBody, userHandler } from './_lib/user-http.mjs'
 
 /** 前端分页需要一次取够数据，上限放宽到 500；批量操作单次最多 200 条。 */
 const LIST_LIMIT_MAX = 500
@@ -26,7 +26,7 @@ function parseTime(value, label) {
   return date.toISOString()
 }
 
-export default async request => {
+export default userHandler(async request => {
   if (request.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405)
   try {
     if (!await assertSupabaseAdmin(request)) {
@@ -99,4 +99,4 @@ export default async request => {
   } catch (error) {
     return handleUserError(normalizeCommentError(error), '评论管理服务暂时不可用')
   }
-}
+})

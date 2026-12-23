@@ -9,6 +9,7 @@
  */
 import crypto from 'node:crypto'
 import { getAuthPool } from './auth-db.mjs'
+import { nicknameTakenError, NICKNAME_UNIQUE_INDEX } from './nickname-policy.mjs'
 
 const INVITE_TTL_DAYS = 30
 const EMAIL_CODE_TTL_MINUTES = 10
@@ -44,7 +45,7 @@ function generateEmailCode() {
 }
 
 /** 创建新邀请；调用方应先作废旧邀请，满足每账号一个有效邀请的部分唯一索引。 */
-export async function createInviteToken({ userId, createdBy = null, ttlDays = INVITE_TTL_DAYS }) {
+export async function createInviteToken({ userId, createdBy = null, ttlDays = INVITE_TTL_DAYS, sentToEmail = null }) {
   if (!userId) throw inviteError('缺少邀请账号 ID', 500, 'INVITE_USER_REQUIRED')
   const rawToken = generateInviteToken()
   const id = `inv_${crypto.randomUUID()}`
@@ -52,9 +53,9 @@ export async function createInviteToken({ userId, createdBy = null, ttlDays = IN
   const pool = getAuthPool()
   await pool.query(
     `INSERT INTO auth_invite_token
-       (id, token_hash, user_id, created_by, expires_at)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [id, hashInviteSecret(rawToken), userId, createdBy, expiresAt.toISOString()],
+       (id, token_hash, user_id, created_by, expires_at, sent_to_email)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [id, hashInviteSecret(rawToken), userId, createdBy, expiresAt.toISOString(), sentToEmail],
   )
   return { id, token: rawToken, expiresAt }
 }
@@ -83,6 +84,7 @@ export async function getActiveInviteByToken(rawToken) {
     `SELECT i.id,
             i.user_id,
             i.expires_at,
+            i.sent_to_email,
             u.name,
             u.image,
             u.status
@@ -184,7 +186,6 @@ export async function activateInviteWithCode({ rawToken, email, code, name, pass
   const normalizedCode = String(code || '').trim()
   if (!TOKEN_PATTERN.test(token)) throw inviteError('邀请链接无效', 400, 'INVALID_INVITE_TOKEN')
   if (!isValidInviteEmail(normalizedEmail)) throw inviteError('请填写有效的邮箱地址', 400, 'INVALID_EMAIL')
-  if (!/^\d{6}$/.test(normalizedCode)) throw inviteError('请输入 6 位邮箱验证码', 400, 'INVALID_EMAIL_CODE')
   if (!passwordHash) throw inviteError('密码处理失败', 500, 'PASSWORD_HASH_REQUIRED')
 
   const pool = getAuthPool()
@@ -193,7 +194,7 @@ export async function activateInviteWithCode({ rawToken, email, code, name, pass
     await client.query('BEGIN')
 
     const inviteResult = await client.query(
-      `SELECT id, user_id, expires_at, used_at, revoked_at
+      `SELECT id, user_id, expires_at, used_at, revoked_at, sent_to_email
          FROM auth_invite_token
         WHERE token_hash = $1
         FOR UPDATE`,
@@ -232,40 +233,59 @@ export async function activateInviteWithCode({ rawToken, email, code, name, pass
       throw inviteError('该邮箱已被其他账号使用，请更换邮箱或直接登录', 409, 'EMAIL_ALREADY_EXISTS')
     }
 
-    const codeResult = await client.query(
-      `SELECT id, code_hash, attempts
-         FROM auth_invite_email_code
-        WHERE invite_id = $1
-          AND email = $2
-          AND consumed_at IS NULL
-          AND expires_at > now()
-        ORDER BY created_at DESC
-        LIMIT 1
-        FOR UPDATE`,
-      [invite.id, normalizedEmail],
+    // 昵称全量唯一查重（排除受邀账号自身）；并发漏判由 sql/45 唯一索引兜底。
+    const nameConflict = await client.query(
+      `SELECT id
+         FROM auth_user
+        WHERE lower(btrim(name)) = lower(btrim($1))
+          AND id <> $2
+        LIMIT 1`,
+      [name, user.id],
     )
-    if (codeResult.rowCount !== 1) {
-      throw inviteError('请先获取并填写有效的邮箱验证码', 400, 'EMAIL_CODE_REQUIRED')
-    }
-    const emailCode = codeResult.rows[0]
-    if (emailCode.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
-      // 失败计数必须在激活事务回滚后独立落库，避免攻击者靠回滚无限重试。
-      const error = inviteError('验证码错误次数过多，请重新获取', 429, 'EMAIL_CODE_EXHAUSTED')
-      error.inviteCodeFailure = { codeId: emailCode.id, exhausted: true }
-      throw error
-    }
-    if (!safeCodeEqual(emailCode.code_hash, normalizedCode)) {
-      const error = inviteError('邮箱验证码不正确', 400, 'INVALID_EMAIL_CODE')
-      error.inviteCodeFailure = { codeId: emailCode.id, attempts: emailCode.attempts + 1 }
-      throw error
-    }
+    if (nameConflict.rowCount > 0) throw nicknameTakenError()
 
-    await client.query(
-      `UPDATE auth_invite_email_code
-          SET consumed_at = now(), attempts = attempts + 1
-        WHERE id = $1`,
-      [emailCode.id],
-    )
+    if (invite.sent_to_email) {
+      // 邮件直达邀请：链接已投递到该邮箱并被点击，视为邮箱已验证，免验证码。
+      if (normalizedEmail !== normalizeInviteEmail(invite.sent_to_email)) {
+        throw inviteError('邮箱与邀请收件邮箱不一致', 400, 'EMAIL_MISMATCH')
+      }
+    } else {
+      if (!/^\d{6}$/.test(normalizedCode)) throw inviteError('请输入 6 位邮箱验证码', 400, 'INVALID_EMAIL_CODE')
+      const codeResult = await client.query(
+        `SELECT id, code_hash, attempts
+           FROM auth_invite_email_code
+          WHERE invite_id = $1
+            AND email = $2
+            AND consumed_at IS NULL
+            AND expires_at > now()
+          ORDER BY created_at DESC
+          LIMIT 1
+          FOR UPDATE`,
+        [invite.id, normalizedEmail],
+      )
+      if (codeResult.rowCount !== 1) {
+        throw inviteError('请先获取并填写有效的邮箱验证码', 400, 'EMAIL_CODE_REQUIRED')
+      }
+      const emailCode = codeResult.rows[0]
+      if (emailCode.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+        // 失败计数必须在激活事务回滚后独立落库，避免攻击者靠回滚无限重试。
+        const error = inviteError('验证码错误次数过多，请重新获取', 429, 'EMAIL_CODE_EXHAUSTED')
+        error.inviteCodeFailure = { codeId: emailCode.id, exhausted: true }
+        throw error
+      }
+      if (!safeCodeEqual(emailCode.code_hash, normalizedCode)) {
+        const error = inviteError('邮箱验证码不正确', 400, 'INVALID_EMAIL_CODE')
+        error.inviteCodeFailure = { codeId: emailCode.id, attempts: emailCode.attempts + 1 }
+        throw error
+      }
+
+      await client.query(
+        `UPDATE auth_invite_email_code
+            SET consumed_at = now(), attempts = attempts + 1
+          WHERE id = $1`,
+        [emailCode.id],
+      )
+    }
 
     await client.query(
       `UPDATE auth_user
@@ -322,6 +342,9 @@ export async function activateInviteWithCode({ rawToken, email, code, name, pass
       await invalidateInviteEmailCode(codeFailure.codeId).catch(() => {})
     } else if (codeFailure?.codeId && Number.isInteger(codeFailure.attempts)) {
       await markInviteEmailCodeFailure(codeFailure.codeId, codeFailure.attempts).catch(() => {})
+    }
+    if (error?.code === '23505' && error?.constraint === NICKNAME_UNIQUE_INDEX) {
+      throw nicknameTakenError()
     }
     if (error?.code === '23505') {
       throw inviteError('账号凭证或邮箱冲突，请联系管理员核对', 409, 'INVITE_ACCOUNT_CONFLICT')

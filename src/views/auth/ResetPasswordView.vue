@@ -3,8 +3,8 @@
     <div class="bg-white rounded-2xl shadow-sm p-7">
       <h1 class="text-2xl font-bold mb-6">设置新密码</h1>
       <form v-if="!done" class="space-y-4" @submit.prevent="onSubmit">
-        <input v-model="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="新密码（至少 8 位）" class="w-full px-3 py-2 border rounded-lg" />
-        <input v-model="confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="再次输入新密码" class="w-full px-3 py-2 border rounded-lg" />
+        <PasswordInput v-model="password" :minlength="8" show-strength placeholder="新密码（至少 8 位，含字母和数字）" />
+        <PasswordInput v-model="confirm" :minlength="8" placeholder="再次输入新密码" />
         <p v-if="error" class="text-sm text-red-600">{{ error }}</p>
         <button :disabled="loading || !canSubmit" class="w-full py-2.5 rounded-lg bg-pink-600 text-white font-medium disabled:opacity-60">
           {{ loading ? '保存中…' : '保存新密码' }}
@@ -26,6 +26,8 @@ import { useRoute } from 'vue-router'
 import { authClient, authErrorMessage } from '@/lib/authClient'
 import { useUserAuth } from '@/composables/useUserAuth'
 import { userFetch } from '@/lib/userApi'
+import PasswordInput from '@/components/auth/PasswordInput.vue'
+import { newPasswordError } from '@/lib/passwordPolicy'
 
 const route = useRoute()
 const { logout } = useUserAuth()
@@ -63,8 +65,9 @@ async function onSubmit() {
     error.value = '重置链接缺少有效票据，请重新申请找回密码。'
     return
   }
-  if (password.value.length < 8 || password.value.length > 128) {
-    error.value = '密码长度需为 8–128 位。'
+  const policyError = newPasswordError(password.value)
+  if (policyError) {
+    error.value = policyError
     return
   }
   if (password.value !== confirm.value) {
