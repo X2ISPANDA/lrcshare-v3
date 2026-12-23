@@ -55,7 +55,8 @@ export default userHandler(async request => {
       const query = typeof body.query === 'string' ? body.query.trim().slice(0, 100) : ''
       const limit = Math.min(200, Math.max(1, Number(body.limit) || 100))
       const values = []
-      let where = 'WHERE u.contributor_legacy_id IS NOT NULL'
+      // 已激活账号不再出现在邀请列表（归「账号」tab 管理）；前端对激活/停用态另有按钮兜底防护
+      let where = `WHERE u.contributor_legacy_id IS NOT NULL AND u.status <> 'active'`
       if (query) {
         values.push(`%${query}%`)
         where += ` AND (u.name ILIKE $${values.length} OR u.id ILIKE $${values.length} OR u.contributor_legacy_id ILIKE $${values.length})`

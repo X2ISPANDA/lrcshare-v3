@@ -114,8 +114,17 @@
           </div>
         </div>
 
+        <div class="flex flex-wrap items-center gap-3 mb-3">
+          <el-radio-group v-model="legacyFilter" size="small">
+            <el-radio-button value="pending">未邀请 ({{ legacyCounts.pending }})</el-radio-button>
+            <el-radio-button value="invited">已邀请 · 待激活 ({{ legacyCounts.invited }})</el-radio-button>
+            <el-radio-button value="all">全部 ({{ legacyCounts.all }})</el-radio-button>
+          </el-radio-group>
+          <span class="text-xs text-gray-400">已激活账号不在本列表，请到「账号」tab 管理。</span>
+        </div>
+
         <div class="bg-white rounded-xl border border-gray-100 shadow-sm">
-          <AdminTable :data="legacyItems" :loading="legacyLoading" row-key="id">
+          <AdminTable :data="legacyDisplay" :loading="legacyLoading" row-key="id">
             <el-table-column label="历史贡献者" min-width="220">
               <template #default="{ row }">
                 <div class="flex items-center gap-3">
@@ -151,9 +160,10 @@
                   :loading="sendingEmailId === row.id"
                   @click="sendActivationEmail(row as LegacyContributor)"
                 >
-                  发送激活邮件
+                  {{ row.invite_active ? '重发激活邮件' : '发送激活邮件' }}
                 </el-button>
                 <el-button
+                  v-if="row.account_status === 'invited'"
                   type="primary"
                   size="small"
                   :loading="generatingId === row.id"
@@ -202,9 +212,10 @@
                   :loading="sendingEmailId === row.id"
                   @click="sendActivationEmail(row as LegacyContributor)"
                 >
-                  发送激活邮件
+                  {{ row.invite_active ? '重发激活邮件' : '发送激活邮件' }}
                 </el-button>
                 <el-button
+                  v-if="row.account_status === 'invited'"
                   type="primary"
                   size="small"
                   :loading="generatingId === row.id"
@@ -311,8 +322,29 @@ const inviteUrl = ref('')
 const inviteExpires = ref('')
 const sendingAll = ref(false)
 const batchProgress = ref('')
+/** 邀请状态分组：未邀请=待激活且无有效邀请（含已过期/已作废，需重发）；已邀请=存在有效邀请（已发邮件或已生成链接） */
+function isLegacyPending(row: LegacyContributor) {
+  return row.account_status === 'invited' && !row.invite_active
+}
+function isLegacyInvited(row: LegacyContributor) {
+  return row.account_status === 'invited' && row.invite_active
+}
+const legacyFilter = ref<'pending' | 'invited' | 'all'>('pending')
+const legacyCounts = computed(() => ({
+  pending: legacyItems.value.filter(isLegacyPending).length,
+  invited: legacyItems.value.filter(isLegacyInvited).length,
+  all: legacyItems.value.length,
+}))
+const legacyDisplay = computed(() => {
+  if (legacyFilter.value === 'pending') return legacyItems.value.filter(isLegacyPending)
+  if (legacyFilter.value === 'invited') return legacyItems.value.filter(isLegacyInvited)
+  // 全部：未邀请在前、已邀请待激活次之、其余（停用等）最后；稳定排序保留组内服务端顺序（站长优先/注册时间）
+  const rank = (r: LegacyContributor) => (isLegacyPending(r) ? 0 : isLegacyInvited(r) ? 1 : 2)
+  return [...legacyItems.value].sort((a, b) => rank(a) - rank(b))
+})
+/** 一键发送目标：未邀请（无有效邀请）且留有真实邮箱；已邀请/已激活/停用一律不计入 */
 const eligibleForActivation = computed(() =>
-  legacyItems.value.filter(r => r.has_legacy_email && r.account_status === 'invited'),
+  legacyItems.value.filter(r => r.has_legacy_email && isLegacyPending(r)),
 )
 
 async function request(body: Record<string, unknown>) {
@@ -355,6 +387,7 @@ function formatDate(value?: string | null) {
 }
 
 function inviteStatus(row: LegacyContributor): { label: string; type: 'success' | 'warning' | 'info' | 'danger' | 'primary' } {
+  if (row.account_status === 'disabled') return { label: '已停用', type: 'info' }
   if (row.invite_active) return { label: '邀请有效 · 待激活', type: 'warning' }
   if (row.invite_used_at || row.account_status === 'active') return { label: '已激活', type: 'success' }
   if (row.invite_revoked_at) return { label: '邀请已作废', type: 'info' }
@@ -420,12 +453,12 @@ async function sendActivationEmail(row: LegacyContributor) {
 async function sendAllActivationEmails() {
   const targets = eligibleForActivation.value
   if (!targets.length) {
-    ElMessage.info('没有待激活且留有邮箱的贡献者')
+    ElMessage.info('没有未邀请且留有邮箱的贡献者')
     return
   }
   try {
     await ElMessageBox.confirm(
-      `将向 ${targets.length} 位待激活贡献者逐个发送激活邮件（每封间隔约 1.5 秒）。发送会重新生成邀请并作废其旧链接；60 秒内已发过的会被限流自动跳过。是否继续？`,
+      `将向 ${targets.length} 位未邀请且留有邮箱的贡献者逐个发送激活邮件（每封间隔约 1.5 秒）。发送会生成新邀请；60 秒内已发过的会被限流自动跳过。是否继续？`,
       '一键发送激活邮件',
       { confirmButtonText: '开始发送', cancelButtonText: '取消', type: 'warning' },
     )
