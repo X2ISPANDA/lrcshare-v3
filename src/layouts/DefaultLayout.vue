@@ -30,13 +30,12 @@ import SearchOverlay from '@/components/layout/SearchOverlay.vue'
 import ImgPreview from '@/components/layout/ImgPreview.vue'
 import MusicPlayerDock from '@/components/music/player/MusicPlayerDock.vue'
 import CommentThread from '@/components/comments/CommentThread.vue'
-import { NEW_COMMENTS_ENABLED } from '@/lib/comments'
 
 const route = useRoute()
 const musicPlayer = useMusicPlayerStore()
 const showComments = computed(() => {
-  if (!NEW_COMMENTS_ENABLED) return false
   const path = route.path
+  if (path === '/') return false // 主页不挂评论区
   if (path === '/404' || path.startsWith('/account') || path.startsWith('/admin')) return false
   if (['/login', '/register', '/forgot-password', '/reset-password', '/verify-email'].includes(path)) return false
   if (path.startsWith('/r/') || path.startsWith('/v/')) return false

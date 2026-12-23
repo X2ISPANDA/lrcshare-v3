@@ -372,12 +372,6 @@
           </div>
         </div>
       </div>
-
-      <!-- 新评论开启时由 DefaultLayout 统一挂载；关闭时保留原 Twikoo 作为回退。 -->
-      <div v-if="!NEW_COMMENTS_ENABLED" class="bg-white rounded-2xl shadow-sm p-6">
-        <h3 class="text-xl font-bold mb-4">💬 评论</h3>
-        <TwikooComment :path="`/song/${songId}`" />
-      </div>
     </template>
   </main>
 
@@ -408,7 +402,6 @@ import { ElMessage } from 'element-plus'
 import 'element-plus/es/components/message/style/css'
 import { useElementVisibility } from '@vueuse/core'
 import { api } from '@/lib/api'
-import { NEW_COMMENTS_ENABLED } from '@/lib/comments'
 import { mdToHtml } from '@/lib/markdown'
 import { useSSGData } from '@/composables/useSSGData'
 import { TIP_ICONS } from '@/lib/constants'

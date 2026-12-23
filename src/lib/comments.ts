@@ -1,6 +1,3 @@
-/** 新评论先在 v4 显式开启；未开启时歌曲页继续使用原 Twikoo。 */
-export const NEW_COMMENTS_ENABLED = import.meta.env.VITE_COMMENTS_ENABLED === 'true'
-
 export interface CommentPublicProfile {
   id: string
   name: string

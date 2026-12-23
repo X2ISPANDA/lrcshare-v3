@@ -86,7 +86,6 @@ declare module 'vue' {
     SongNfcCard: typeof import('./src/components/common/SongNfcCard.vue')['default']
     SubmitterIdentityPanel: typeof import('./src/components/contributor/SubmitterIdentityPanel.vue')['default']
     TtmlReviewPreview: typeof import('./src/components/common/TtmlReviewPreview.vue')['default']
-    TwikooComment: typeof import('./src/components/submit/TwikooComment.vue')['default']
     TwoFactorSection: typeof import('./src/components/account/TwoFactorSection.vue')['default']
     VersionSortDialog: typeof import('./src/components/admin/VersionSortDialog.vue')['default']
     VersionSubmitPanel: typeof import('./src/components/submit/VersionSubmitPanel.vue')['default']
