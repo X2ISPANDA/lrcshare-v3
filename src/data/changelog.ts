@@ -21,6 +21,19 @@ export interface ChangelogDate {
 
 export const changelog: ChangelogDate[] = [
   {
+    "date": "2026-12-23",
+    "entries": [
+      {
+        "title": "数据库灾备补齐评论、API Key、封禁表与账号库",
+        "body": "冷备与每小时热备新增 comments、comment_likes、api_keys、banned_ips 四张表；配置 IDENTITY_DATABASE_URL 后 identity 账号库随同一备份包导出与恢复（未配置时明确跳过并告警，public 备份不受影响）；新增 export_identity_schema() 导出 identity 建表/RLS/授权，--schema 恢复同步重建 identity。相关函数需按版本在 Supabase 执行。"
+      },
+      {
+        "title": "GitHub Pages 构建补充账号体系环境变量",
+        "body": "deploy.yml 透传 VITE_TURNSTILE_SITE_KEY（注册人机验证必需，缺失时构建提前报错）与 VITE_AUTH_BASE（跨域函数地址，留空即同域）。需在仓库 Secrets 配置后生效。"
+      }
+    ]
+  },
+  {
     "date": "2026-12-14",
     "entries": [
       {

@@ -2,6 +2,11 @@
 
 > 主站浏览版（按日期归档、可折叠展开）：[lrcshare.com/changelog](https://lrcshare.com/changelog)
 
+## 2026-12-23
+
+- **数据库灾备补齐评论、API Key、封禁表与账号库**：冷备与每小时热备新增 comments、comment_likes、api_keys、banned_ips 四张表；配置 IDENTITY_DATABASE_URL 后 identity 账号库随同一备份包导出与恢复（未配置时明确跳过并告警，public 备份不受影响）；新增 export_identity_schema() 导出 identity 建表/RLS/授权，--schema 恢复同步重建 identity。相关函数需按版本在 Supabase 执行。
+- **GitHub Pages 构建补充账号体系环境变量**：deploy.yml 透传 VITE_TURNSTILE_SITE_KEY（注册人机验证必需，缺失时构建提前报错）与 VITE_AUTH_BASE（跨域函数地址，留空即同域）。需在仓库 Secrets 配置后生效。
+
 ## 2026-12-14
 
 - **歌手简介支持 Markdown 排版**：歌手主页简介中的列表、链接等 Markdown 内容现在会按格式展示；继续经过 HTML 消毒，解析失败时也会转为纯文本，避免脚本注入。

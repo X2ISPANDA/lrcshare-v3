@@ -12,6 +12,8 @@
  *   SUPABASE_SERVICE_ROLE_KEY service_role 密钥（需要，因为要读 RLS 保护的表）
  *   OSS_REGION / OSS_BUCKET / OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET
  *   OSS_DB_BACKUP_PREFIX      可选，默认 db-backup
+ *   IDENTITY_DATABASE_URL     可选，identity 账号库 pg 连接串；配置后账号库同包导出，
+ *                             未配置时明确跳过并告警（public 备份继续）
  *
  * 输出：
  *   OSS key: {prefix}/YYYYMMDD-HHMMSS.json.gz
@@ -35,7 +37,7 @@ if (fs.existsSync(backupEnv)) {
 // ── 外键依赖顺序（Phase）：restore 时必须按这个顺序 INSERT ──
 // Phase 1 — 根表，无外键依赖
 // 注：public.contributors 已于 sql/42 归档改名（账号体系取代），不再导出；
-//     账号数据在 identity schema，不属本 public 热备范围（另见 identity 灾备通道）。
+//     账号数据在 identity schema，经 IDENTITY_DATABASE_URL 同包导出（见下方 identity 段）。
 const PHASE_1 = [
   'settings',
   'artists',
@@ -44,6 +46,8 @@ const PHASE_1 = [
   'articles',
   'friend_categories',
   'mail_logs',
+  'api_keys',
+  'banned_ips',
 ]
 // Phase 2 — 依赖根表
 const PHASE_2 = [
@@ -66,9 +70,14 @@ const PHASE_5 = [
   'submissions',           // contributor_id 指向 identity.auth_user（无 FK）
   'music_shares',          // contributor_id 指向 identity.auth_user（无 FK）
   'friends',               // category_id→friend_categories.id
+  'comments',              // author_account_id 指向 identity.auth_user（跨 schema 无 FK）
+]
+// Phase 6 — 依赖 comments
+const PHASE_6 = [
+  'comment_likes',         // comment_id→comments.id
 ]
 
-const ALL_TABLES = [...PHASE_1, ...PHASE_2, ...PHASE_3, ...PHASE_4, ...PHASE_5]
+const ALL_TABLES = [...PHASE_1, ...PHASE_2, ...PHASE_3, ...PHASE_4, ...PHASE_5, ...PHASE_6]
 
 const OSS_PREFIX = process.env.OSS_DB_BACKUP_PREFIX || 'db-backup'
 const DRY_RUN = process.argv.includes('--dry-run')
@@ -258,6 +267,56 @@ async function main() {
     }
   }
 
+  // ── identity 账号库导出（pg 直连；未配置时明确跳过，public 备份继续）──
+  const identityUrl = process.env.IDENTITY_DATABASE_URL
+  if (!identityUrl) {
+    console.warn('\n⚠️ 未配置 IDENTITY_DATABASE_URL，跳过 identity 账号库导出（public 备份继续）')
+  } else {
+    console.log('\n🔐 导出 identity 账号库...')
+    const { Client } = await import('pg')
+    const idClient = new Client({ connectionString: identityUrl, ssl: { rejectUnauthorized: false } })
+    try {
+      await idClient.connect()
+      const { rows: tableRows } = await idClient.query(
+        `SELECT table_name FROM information_schema.tables
+          WHERE table_schema = 'identity' AND table_type = 'BASE TABLE' ORDER BY table_name`)
+      if (!tableRows.length) {
+        console.log('   identity schema 无表（迁移前状态），跳过')
+      } else {
+        const { rows: fkRows } = await idClient.query(
+          `SELECT conrelid::regclass::text AS child, confrelid::regclass::text AS parent
+             FROM pg_constraint WHERE contype = 'f' AND connamespace = 'identity'::regnamespace`)
+        // 拓扑排序：被依赖者先导出（auth_user 等根表在前），恢复按同序 INSERT
+        const names = tableRows.map(t => t.table_name)
+        const deps = new Map(names.map(n => [n, new Set()]))
+        for (const f of fkRows) {
+          const child = f.child.replace(/^identity\./, '')
+          const parent = f.parent.replace(/^identity\./, '')
+          if (deps.has(child) && deps.has(parent)) deps.get(child).add(parent)
+        }
+        const order = []
+        const remaining = new Set(names)
+        while (remaining.size) {
+          const ready = [...remaining].filter(n => [...deps.get(n)].every(d => !remaining.has(d)))
+          if (!ready.length) throw new Error('identity 外键存在环，无法排序: ' + [...remaining].join(','))
+          for (const n of ready.sort()) { order.push(n); remaining.delete(n) }
+        }
+        dumpData.identity = { order, tables: {} }
+        for (const name of order) {
+          const { rows } = await idClient.query(`SELECT * FROM identity."${name.replace(/"/g, '""')}"`)
+          dumpData.identity.tables[name] = rows
+          console.log(`   [identity] ${name} ... ${rows.length} 行 ✅`)
+        }
+      }
+    } catch (err) {
+      console.error('  ❌ identity 导出失败，终止本次备份：', err.message)
+      process.exitCode = 1
+      return
+    } finally {
+      await idClient.end().catch(() => {})
+    }
+  }
+
   // ── Schema 导出（DDL / RLS / RPC / 触发器）──────────────
   console.log(`\n📐 导出 schema（DDL / RLS / RPC / 触发器）...`)
   try {
@@ -267,13 +326,24 @@ async function main() {
       console.error(`     请先在 Supabase SQL Editor 运行 db/export_schema.sql 建函数`)
       process.exit(1)
     }
-    dumpData.schema = schemaSql || ''
+    let schemaSqlFull = schemaSql || ''
+    // identity 存在时追加其 DDL/授权，保证 --schema 重建闭环
+    if (dumpData.identity) {
+      const { data: identitySql, error: identityRpcError } = await supabase.rpc('export_identity_schema')
+      if (identityRpcError) {
+        console.error(`  ❌ export_identity_schema RPC 失败：${identityRpcError.message}`)
+        console.error('     请先在 Supabase SQL Editor 运行 db/export_identity_schema.sql 建函数')
+        process.exit(1)
+      }
+      schemaSqlFull += '\n' + (identitySql || '')
+    }
+    dumpData.schema = schemaSqlFull
     // 落盘到 db/schema.sql，git 跟踪，方便人工 review
     const schemaDir = path.resolve('./db')
     fs.mkdirSync(schemaDir, { recursive: true })
     const schemaPath = path.join(schemaDir, 'schema.sql')
-    fs.writeFileSync(schemaPath, schemaSql || '', 'utf8')
-    const schemaKB = (Buffer.byteLength(schemaSql || '', 'utf8') / 1024).toFixed(1)
+    fs.writeFileSync(schemaPath, schemaSqlFull, 'utf8')
+    const schemaKB = (Buffer.byteLength(schemaSqlFull, 'utf8') / 1024).toFixed(1)
     console.log(`   ✅ ${schemaPath}（${schemaKB} KB）`)
   } catch (err) {
     console.error(`  ❌ schema 导出异常：${err.message}`)

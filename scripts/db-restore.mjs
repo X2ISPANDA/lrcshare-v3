@@ -40,10 +40,12 @@ if (fs.existsSync(v4Env)) {
 const PHASE_ORDER = [
   'settings', 'artists', 'albums', 'sponsors',
   'articles', 'friend_categories', 'mail_logs',
+  'api_keys', 'banned_ips',
   'album_contributors', 'songs', 'song_secrets',
   'song_contributors', 'lyric_versions', 'song_lyric_doubts',
   'song_lyric_lines',
   'submissions', 'music_shares', 'friends',
+  'comments', 'comment_likes',
 ]
 
 function parseArgs() {
@@ -327,6 +329,10 @@ async function restoreToSupabase(dump, opts) {
     // 1. DROP SCHEMA public CASCADE + CREATE SCHEMA
     await client.query('DROP SCHEMA IF EXISTS public CASCADE')
     await client.query('CREATE SCHEMA public')
+    // dump.schema 含 identity 段时同步重建（账号库与 public 同包灾备）
+    if (/CREATE SCHEMA (IF NOT EXISTS )?identity/.test(dump.schema)) {
+      await client.query('DROP SCHEMA IF EXISTS identity CASCADE')
+    }
 
     // 2. 执行 dump.schema（pg 支持单 query 里多条语句，用分号分隔）
     await client.query(dump.schema)
@@ -336,7 +342,7 @@ async function restoreToSupabase(dump, opts) {
 
   // 查询所有生成列 + 列类型，INSERT 时正确序列化
   const generatedCols = new Set()
-  const colTypes = {} // { "table.col": "text[]" | "jsonb" | ... }
+  const colTypes = {} // { "schema.table.col": "text[]" | "jsonb" | ... }
   const pgHost = pgConfig.host
   const pgPass = pgConfig.password
   let pgClient = null
@@ -348,18 +354,25 @@ async function restoreToSupabase(dump, opts) {
     const connStr = `postgresql://${encodeURIComponent(pgUser)}:${encodeURIComponent(pgPass)}@${pgHost}:${pgPort}/${pgDb}`
     pgClient = new Client({ connectionString: connStr, ssl: { rejectUnauthorized: false } })
     await pgClient.connect()
+  } else if (dump.identity && process.env.IDENTITY_DATABASE_URL) {
+    // identity 恢复必须 pg 直连（REST 不暴露 identity）；default 目标用 IDENTITY_DATABASE_URL
+    const { Client } = await import('pg')
+    pgClient = new Client({ connectionString: process.env.IDENTITY_DATABASE_URL, ssl: { rejectUnauthorized: false } })
+    await pgClient.connect()
+  }
+  if (pgClient) {
     const { rows } = await pgClient.query(`
-      SELECT c.relname AS table_name, a.attname AS column_name,
+      SELECT n.nspname AS schema_name, c.relname AS table_name, a.attname AS column_name,
              a.attgenerated AS generated,
              format_type(a.atttypid, a.atttypmod) AS data_type
       FROM pg_attribute a
       JOIN pg_class c ON c.oid = a.attrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
+      WHERE n.nspname IN ('public', 'identity') AND a.attnum > 0 AND NOT a.attisdropped
     `)
     for (const r of rows) {
-      colTypes[`${r.table_name}.${r.column_name}`] = r.data_type
-      if (r.generated === 's') generatedCols.add(`${r.table_name}.${r.column_name}`)
+      colTypes[`${r.schema_name}.${r.table_name}.${r.column_name}`] = r.data_type
+      if (r.generated === 's') generatedCols.add(`${r.schema_name}.${r.table_name}.${r.column_name}`)
     }
     if (generatedCols.size) console.log(`   ℹ️  检测到 ${generatedCols.size} 个生成列，INSERT 时将跳过`)
   }
@@ -389,7 +402,7 @@ async function restoreToSupabase(dump, opts) {
       if (opts.truncate) {
         await pgClient.query(`TRUNCATE TABLE "${table}" RESTART IDENTITY CASCADE`)
       }
-      const cols = Object.keys(rows[0]).filter(c => !generatedCols.has(`${table}.${c}`))
+      const cols = Object.keys(rows[0]).filter(c => !generatedCols.has(`public.${table}.${c}`))
       const colList = cols.map(c => `"${c}"`).join(', ')
       let inserted = 0
       for (let from = 0; from < rows.length; from += 100) {
@@ -402,7 +415,7 @@ async function restoreToSupabase(dump, opts) {
           cols.forEach(c => {
             let v = row[c]
             if (v !== null && typeof v === 'object') {
-              const dt = colTypes[`${table}.${c}`] || ''
+              const dt = colTypes[`public.${table}.${c}`] || ''
               if (dt === 'json' || dt === 'jsonb') {
                 v = JSON.stringify(v)
               } else if (dt.includes('[]')) {
@@ -442,7 +455,7 @@ async function restoreToSupabase(dump, opts) {
         if (generatedCols.size === 0) return row
         const filtered = { ...row }
         for (const col of Object.keys(filtered)) {
-          if (generatedCols.has(`${table}.${col}`)) delete filtered[col]
+          if (generatedCols.has(`public.${table}.${col}`)) delete filtered[col]
         }
         return filtered
       })
@@ -455,6 +468,66 @@ async function restoreToSupabase(dump, opts) {
     }
     totalRows += inserted
     console.log(`${inserted}/${rows.length} 行 ✅`)
+  }
+
+  // ── identity 账号库恢复（pg 直连，按 dump.identity.order 拓扑序）──
+  if (dump.identity && Array.isArray(dump.identity.order) && dump.identity.order.length) {
+    if (!pgClient) {
+      console.error('❌ dump 含 identity 数据，恢复需要 pg 直连凭据（V4/BACKUP PG 变量或 IDENTITY_DATABASE_URL）')
+      process.exit(1)
+    }
+    for (const table of dump.identity.order) {
+      const rows = (dump.identity.tables || {})[table] || []
+      process.stdout.write(`\n🔐 [identity] ${table} (${rows.length} 行) ... `)
+      if (opts.dryRun) {
+        console.log(`[dry-run] pg INSERT ${rows.length} 行`)
+        totalRows += rows.length
+        continue
+      }
+      if (opts.truncate) {
+        await pgClient.query(`TRUNCATE TABLE identity."${table}" RESTART IDENTITY CASCADE`)
+      }
+      if (rows.length === 0) {
+        console.log('空表 ✅')
+        continue
+      }
+      const cols = Object.keys(rows[0]).filter(c => !generatedCols.has(`identity.${table}.${c}`))
+      const colList = cols.map(c => `"${c}"`).join(', ')
+      let inserted = 0
+      for (let from = 0; from < rows.length; from += 100) {
+        const batch = rows.slice(from, from + 100)
+        const placeholders = []
+        const values = []
+        batch.forEach(row => {
+          const rowPh = cols.map((_, i) => `$${values.length + i + 1}`)
+          placeholders.push(`(${rowPh.join(', ')})`)
+          cols.forEach(c => {
+            let v = row[c]
+            if (v !== null && typeof v === 'object') {
+              const dt = colTypes[`identity.${table}.${c}`] || ''
+              if (dt === 'json' || dt === 'jsonb') {
+                v = JSON.stringify(v)
+              } else if (dt.includes('[]')) {
+                // PostgreSQL 数组格式：{elem1,elem2}
+                v = '{' + v.map(item => {
+                  if (item === null) return 'NULL'
+                  if (typeof item === 'string') return '"' + item.replace(/"/g, '\\"').replace(/\\/g, '\\\\') + '"'
+                  return String(item)
+                }).join(',') + '}'
+              } else {
+                v = JSON.stringify(v)
+              }
+            }
+            values.push(v)
+          })
+        })
+        const sql = `INSERT INTO identity."${table}" (${colList}) VALUES ${placeholders.join(', ')}`
+        await pgClient.query(sql, values)
+        inserted += batch.length
+      }
+      totalRows += inserted
+      console.log(`${inserted}/${rows.length} 行 ✅`)
+    }
   }
 
   if (pgClient) await pgClient.end()
@@ -487,6 +560,11 @@ async function main() {
   console.log(`\n📦 dump 元信息：导出于 ${dump.exported_at}，schema_version=${dump.schema_version}`)
   const totalRows = Object.values(dump.tables).reduce((s, t) => s + t.length, 0)
   console.log(`   共 ${Object.keys(dump.tables).length} 张表，${totalRows} 行数据`)
+  if (dump.identity) {
+    const idTables = Object.keys(dump.identity.tables || {})
+    const idRows = idTables.reduce((s, t) => s + dump.identity.tables[t].length, 0)
+    console.log(`   identity 账号库：${idTables.length} 张表，${idRows} 行`)
+  }
 
   if (opts.target === 'mysql') {
     await restoreToMySQL(dump, opts)

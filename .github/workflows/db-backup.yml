@@ -21,6 +21,8 @@ jobs:
       OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
       OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
       OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+      # 可选：identity 账号库 pg 连接串；未配置时脚本明确跳过 identity（public 备份继续）
+      IDENTITY_DATABASE_URL: ${{ secrets.IDENTITY_DATABASE_URL }}
 
     steps:
       - uses: actions/checkout@v5

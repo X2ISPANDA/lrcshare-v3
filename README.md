@@ -193,7 +193,7 @@ GitHub Pages（lrcshare.com）◄── GitHub Actions：push 到 main 即构建
 
 ### 数据库灾备
 
-`db/` 目录存放 schema 自动导出相关文件：`export_schema.sql`（在 Supabase 运行一次，创建 `export_schema()` 函数）与 `schema.sql`（自动生成的完整 schema，含建表/RLS/RPC/触发器，git 跟踪）。灾备脚本位于 `scripts/`（`db-dump.mjs` / `db-pull.mjs` / `db-restore.mjs`），CI 工作流位于 `.github/workflows/`（`db-backup.yml` 每周 OSS 冷备、`db-sync.yml` 每小时热备同步）。详见 `运维手册.md`。
+`db/` 目录存放 schema 自动导出相关文件：`export_schema.sql`（在 Supabase 运行一次，创建 `export_schema()` 函数，导出 public）、`export_identity_schema.sql`（创建 `export_identity_schema()` 函数，导出 identity 账号库建表/RLS/授权）与 `schema.sql`（自动生成的完整 schema，含建表/RLS/RPC/触发器，git 跟踪）。灾备脚本位于 `scripts/`（`db-dump.mjs` / `db-pull.mjs` / `db-restore.mjs`），覆盖 public 全部业务表（含 comments、comment_likes、api_keys、banned_ips）；配置 `IDENTITY_DATABASE_URL`（pg 连接串）后 identity 账号库随同一备份包导出与恢复，未配置时明确跳过并告警。CI 工作流位于 `.github/workflows/`（`db-backup.yml` 每周 OSS 冷备、`db-sync.yml` 每小时热备同步）。详见 `运维手册.md`。
 
 ## 更新日志
 
