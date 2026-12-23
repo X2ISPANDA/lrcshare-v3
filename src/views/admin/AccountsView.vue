@@ -103,6 +103,14 @@
           <div class="flex gap-2">
             <el-input v-model="legacyQuery" placeholder="贡献者名称 / ID" clearable style="width: 240px" @keyup.enter="loadLegacy" />
             <el-button :loading="legacyLoading" @click="loadLegacy">查询</el-button>
+            <el-button
+              type="success"
+              :loading="sendingAll"
+              :disabled="!eligibleForActivation.length"
+              @click="sendAllActivationEmails"
+            >
+              {{ sendingAll ? `发送中 ${batchProgress}` : `一键发送激活邮件${eligibleForActivation.length ? `（${eligibleForActivation.length}）` : ''}` }}
+            </el-button>
           </div>
         </div>
 
@@ -248,7 +256,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi } from '@/lib/adminApi'
 import AdminTable from '@/components/admin/AdminTable.vue'
@@ -301,6 +309,11 @@ const sendingEmailId = ref('')
 const inviteDialog = ref(false)
 const inviteUrl = ref('')
 const inviteExpires = ref('')
+const sendingAll = ref(false)
+const batchProgress = ref('')
+const eligibleForActivation = computed(() =>
+  legacyItems.value.filter(r => r.has_legacy_email && r.account_status === 'invited'),
+)
 
 async function request(body: Record<string, unknown>) {
   return adminApi.callAdminAccounts(body)
@@ -401,6 +414,58 @@ async function sendActivationEmail(row: LegacyContributor) {
     ElMessage.error(e instanceof Error ? e.message : '发送激活邮件失败')
   } finally {
     sendingEmailId.value = ''
+  }
+}
+
+async function sendAllActivationEmails() {
+  const targets = eligibleForActivation.value
+  if (!targets.length) {
+    ElMessage.info('没有待激活且留有邮箱的贡献者')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将向 ${targets.length} 位待激活贡献者逐个发送激活邮件（每封间隔约 1.5 秒）。发送会重新生成邀请并作废其旧链接；60 秒内已发过的会被限流自动跳过。是否继续？`,
+      '一键发送激活邮件',
+      { confirmButtonText: '开始发送', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+
+  sendingAll.value = true
+  let sent = 0
+  let skipped = 0
+  let failed = 0
+  const failedNames: string[] = []
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      const row = targets[i]
+      batchProgress.value = `${i + 1} / ${targets.length}`
+      try {
+        await request({ action: 'invite-send-email', account_id: row.account_id || row.id })
+        sent++
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (msg.includes('过于频繁')) {
+          skipped++
+        } else {
+          failed++
+          failedNames.push(row.name)
+        }
+      }
+      // 末封后不再等待；其余每封间隔 1.5 秒，避开 SMTP 发信频率限制
+      if (i < targets.length - 1) await new Promise(resolve => setTimeout(resolve, 1500))
+    }
+    const parts = [`成功 ${sent}`]
+    if (skipped) parts.push(`限流跳过 ${skipped}`)
+    if (failed) parts.push(`失败 ${failed}`)
+    ElMessage.success(`批量发送完成：${parts.join('，')}`)
+    if (failedNames.length) ElMessage.warning(`发送失败：${failedNames.join('、')}`)
+    await loadLegacy()
+  } finally {
+    sendingAll.value = false
+    batchProgress.value = ''
   }
 }
 
