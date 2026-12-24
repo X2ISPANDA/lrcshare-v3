@@ -1,5 +1,5 @@
 <template>
-  <div class="max-w-5xl mx-auto">
+  <div class="max-w-5xl mx-auto my-submissions">
     <div class="flex items-center justify-between gap-4 mb-6">
       <div>
         <h1 class="text-2xl font-bold">我的投稿</h1>
@@ -12,6 +12,10 @@
       <button v-for="tab in tabs" :key="tab.value" class="px-3 py-1.5 rounded-full" :class="status === tab.value ? 'bg-pink-600 text-white' : 'bg-white text-gray-600'" @click="changeStatus(tab.value)">
         {{ tab.label }}<span v-if="tabCount(tab) !== null" class="ml-1 opacity-80">{{ tabCount(tab) }}</span>
       </button>
+    </div>
+
+    <div class="mb-4">
+      <el-input v-model="keyword" placeholder="搜索标题" clearable class="w-full sm:!w-64" :prefix-icon="Search" />
     </div>
 
     <div v-if="partial" class="mb-4 rounded-lg bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800 flex items-center justify-between gap-3">
@@ -49,7 +53,20 @@
       </article>
     </div>
 
-    <div v-if="page > 1 || hasMore" class="flex justify-center gap-3 mt-6 text-sm">
+    <div v-if="pagerTotal !== null" class="mt-6 flex justify-center">
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[10, 20, 50]"
+        :total="pagerTotal"
+        layout="total, sizes, prev, pager, next, jumper"
+        :pager-count="5"
+        :teleported="false"
+        background
+        :disabled="loading"
+      />
+    </div>
+    <div v-else-if="page > 1 || hasMore" class="flex justify-center gap-3 mt-6 text-sm">
       <button :disabled="page <= 1 || loading" class="px-4 py-2 bg-white rounded-lg disabled:opacity-50" @click="goPage(page - 1)">上一页</button>
       <span class="px-2 py-2 text-gray-500">第 {{ page }} 页</span>
       <button :disabled="!hasMore || loading" class="px-4 py-2 bg-white rounded-lg disabled:opacity-50" @click="goPage(page + 1)">下一页</button>
@@ -58,8 +75,9 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { Search } from '@element-plus/icons-vue'
 import { useUserAuth } from '@/composables/useUserAuth'
 import { userFetch, UserApiError } from '@/lib/userApi'
 
@@ -82,7 +100,11 @@ const items = ref<MySubmission[]>([])
 const loading = ref(true)
 const error = ref('')
 const page = ref(1)
+const pageSize = ref(20)
 const hasMore = ref(false)
+const keyword = ref('')
+/** 防抖后实际生效的搜索词（输完停顿 300ms 才发请求，同后台 SongsView） */
+const searchKw = ref('')
 const status = ref('')
 const counts = ref<Record<string, number | null> | null>(null)
 const partial = ref(false)
@@ -97,6 +119,14 @@ function tabCount(tab: { countKey: string }): number | null {
   const value = counts.value?.[tab.countKey]
   return typeof value === 'number' ? value : null
 }
+/** 分页总数：取当前 tab 的 count；count 查询失败（null）时返回 null，退回上一页/下一页模式。
+ * 端点有 page*pageSize<=1000 上限，截断不可达的总数，避免跳页触发 400。 */
+const pagerTotal = computed<number | null>(() => {
+  const countKey = tabs.find(t => t.value === status.value)?.countKey ?? 'total'
+  const value = counts.value?.[countKey]
+  if (typeof value !== 'number') return null
+  return Math.min(value, Math.floor(1000 / pageSize.value) * pageSize.value)
+})
 /** 类型徽标：已发布产物按作品类型显示；在审/被拒/撤回投稿按投稿类型显示 */
 function kindLabel(item: MySubmission) {
   if (item.status === 'approved') {
@@ -126,8 +156,9 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const query = new URLSearchParams({ page: String(page.value), pageSize: '20' })
+    const query = new URLSearchParams({ page: String(page.value), pageSize: String(pageSize.value) })
     if (status.value) query.set('status', status.value)
+    if (searchKw.value) query.set('q', searchKw.value)
     const result = await userFetch<{ data: { items: MySubmission[]; hasMore: boolean; counts?: Record<string, number | null>; partial?: boolean } }>(`/api/account/submissions?${query}`)
     items.value = result.data.items
     hasMore.value = result.data.hasMore
@@ -147,12 +178,25 @@ async function load() {
 function changeStatus(value: string) {
   status.value = value
   page.value = 1
-  load()
 }
 function goPage(value: number) {
   page.value = value
-  load()
 }
+let kwTimer: ReturnType<typeof setTimeout> | undefined
+watch(keyword, v => {
+  clearTimeout(kwTimer)
+  kwTimer = setTimeout(() => {
+    searchKw.value = v.trim()
+    page.value = 1
+  }, 300)
+})
+watch(pageSize, () => {
+  page.value = 1
+})
+watch([page, pageSize, searchKw, status], () => {
+  load()
+})
+
 onMounted(async () => {
   await init()
   if (!user.value) {
@@ -162,3 +206,17 @@ onMounted(async () => {
   await load()
 })
 </script>
+
+<style scoped>
+/* Element Plus 主题变量：分页/搜索框由默认蓝改品牌粉（Tailwind pink-600 色族）。
+   每页条数下拉经 :teleported="false" 保留在行内，同样继承这些变量。 */
+.my-submissions {
+  --el-color-primary: #db2777;
+  --el-color-primary-dark-2: #be185d;
+  --el-color-primary-light-3: #ec4899;
+  --el-color-primary-light-5: #f472b6;
+  --el-color-primary-light-7: #f9a8d4;
+  --el-color-primary-light-8: #fbcfe8;
+  --el-color-primary-light-9: #fdf2f8;
+}
+</style>
