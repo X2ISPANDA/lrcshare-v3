@@ -32,44 +32,15 @@
       目标歌曲：<b>{{ fixedSong.title }}</b>
     </div>
 
-    <!-- 贡献者（选已有 或 输入新昵称） -->
-    <div>
-      <label class="block text-sm font-medium text-gray-700 mb-1.5">
-        你的昵称（贡献者）<span class="text-red-500">*</span>
-      </label>
-      <el-select
-        v-model="contributorName"
-        filterable
-        allow-create
-        default-first-option
-        :remote-method="searchContributors"
-        :loading="contributorLoading"
-        placeholder="选择已有贡献者，或直接输入新昵称"
-        class="w-full"
-        @change="onContributorChange"
-      >
-        <el-option
-          v-for="c in contributorOptions"
-          :key="c.id"
-          :label="c.name"
-          :value="c.name"
-        />
-      </el-select>
-      <p v-if="isNewContributor" class="text-xs text-gray-400 mt-1">新昵称将在投稿通过后自动创建贡献者</p>
+    <!-- 投稿人身份：取自当前登录账号（不再搜索贡献者/手填昵称邮箱） -->
+    <div class="rounded-lg bg-pink-50/50 border border-pink-100 px-3.5 py-2.5 text-sm text-gray-600">
+      投稿身份：<b>{{ user?.name || '账号加载中…' }}</b>
+      <span class="text-xs text-gray-400">（取自当前登录账号，审核结果通知发送到账号邮箱）</span>
     </div>
 
-    <!-- 联系方式（新贡献者必填邮箱） -->
-    <div v-if="isNewContributor">
-      <label class="block text-sm font-medium text-gray-700 mb-1.5">
-        邮箱<span class="text-red-500">*</span>
-        <span class="text-xs text-gray-400 font-normal">（新贡献者必填，用于投稿结果通知，不公开）</span>
-      </label>
-      <el-input v-model="email" placeholder="you@example.com" />
-    </div>
-
-    <!-- 资料维护提示：补充版本仅登记昵称+邮箱，完整资料（简介/联系方式/公开/更新清空）请到投稿新歌曲页 -->
+    <!-- 资料维护提示：简介/联系方式/公开设置统一在「公开资料」页自助维护 -->
     <p class="text-xs text-gray-400 mt-2">
-      如需更新/清空你的资料，或补充简介、联系方式、公开设置，请切换到上方「🎵 投稿新歌曲」页填写。
+      如需修改昵称、简介、联系方式与公开设置，请前往用户中心「公开资料」页保存，即时生效。
     </p>
 
     <!-- 已有版本提示 + 查重 -->
@@ -112,9 +83,12 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '@/lib/api'
-import type { ContributorOption, SongWithNames } from '@/lib/types'
+import type { SongWithNames } from '@/lib/types'
+import { useUserAuth } from '@/composables/useUserAuth'
+import { loginHref } from '@/lib/userApi'
 import LyricVersionsEditor, { type LyricVersionForm } from '@/components/common/LyricVersionsEditor.vue'
 import LyricFormatHint from '@/components/common/LyricFormatHint.vue'
 import {
@@ -174,48 +148,23 @@ function onSongPick(id: string) {
 
 const targetSong = computed(() => fixedSong.value || (pickedSong.value ? { id: pickedSong.value.id, title: pickedSong.value.title } : null))
 
-// ============ 贡献者（远程搜索 + 允许新建） ============
-const allContributors = ref<ContributorOption[]>([])
-const contributorOptions = ref<ContributorOption[]>([])
-const contributorLoading = ref(false)
-const contributorName = ref('')
-let contributorTimer: ReturnType<typeof setTimeout> | null = null
+// ============ 投稿人身份（账号体系：取自当前登录账号） ============
+// 两个使用场景（投稿页补充模式 / 歌曲页弹框）打开前都已校验「已登录 + 邮箱已验证」，
+// 这里只防停留期间会话失效。
+const router = useRouter()
+const { user, init: initAuth } = useUserAuth()
+initAuth()
 
-async function ensureContributors() {
-  if (!allContributors.value.length) {
-    try {
-      const list = await api.getContributorOptions()
-      allContributors.value = (list || []).filter(c => !c.is_owner)
-    } catch { /* 容错：当作无匹配 */ }
+/** 账号昵称（提交署名）；会话失效时提示并跳登录（登录后回到当前页），返回 null 中止提交 */
+function requireAccount(): { id: string; name: string; email: string } | null {
+  const u = user.value
+  if (!u || !(u.name || '').trim()) {
+    ElMessage.warning('登录状态已失效，请重新登录后再投稿')
+    router.push(loginHref(router.currentRoute.value.fullPath))
+    return null
   }
-  return allContributors.value
+  return { id: u.id, name: u.name.trim(), email: u.email }
 }
-
-async function searchContributors(query: string) {
-  if (contributorTimer) clearTimeout(contributorTimer)
-  contributorLoading.value = true
-  contributorTimer = setTimeout(async () => {
-    try {
-      const list = await ensureContributors()
-      const q = (query || '').trim().toLowerCase()
-      contributorOptions.value = q
-        ? list.filter(c => (c.name || '').toLowerCase().includes(q)).slice(0, 20)
-        : list.slice(0, 20)
-    } finally {
-      contributorLoading.value = false
-    }
-  }, 200)
-}
-
-// 初始化贡献者选项（弹窗打开时已有数据可选）
-ensureContributors().then(list => { contributorOptions.value = list.slice(0, 20) })
-
-const selectedContributor = computed(() =>
-  contributorName.value ? allContributors.value.find(c => c.name === contributorName.value) || null : null,
-)
-const isNewContributor = computed(() => !!contributorName.value && !selectedContributor.value)
-
-function onContributorChange() { /* el-select 选择/新建后响应式自动处理，保留钩子 */ }
 
 // ============ 歌词输入 ============
 const lyrics = ref('')
@@ -223,7 +172,6 @@ const lyrics = ref('')
 const hasRoman = ref(false)
 /** 本次粘贴是否为词级（enhanced/verbatim）LRC：由拆分结果判定，仅用于格式提示文案 */
 const isWordLevel = ref(false)
-const email = ref('')
 const isTtml = computed(() => {
   const raw = lyrics.value.trim()
   return /^<\s*tt\b/i.test(raw) || /<p\s+begin=/i.test(raw)
@@ -267,10 +215,10 @@ watch(targetSong, async (song) => {
   } catch { existingVersions.value = [] }
 }, { immediate: true })
 
-/** 当前投稿人已有的版本（按 contributor_id；新建贡献者无 id 不查重） */
+/** 当前投稿人已有的版本（按 contributor_id；账号 id 即发布归属 id，迁移账号沿用旧贡献者 id） */
 const existingByContributor = computed(() =>
-  selectedContributor.value
-    ? existingVersions.value.filter(v => v.contributor_id === selectedContributor.value!.id)
+  user.value?.id
+    ? existingVersions.value.filter(v => v.contributor_id === user.value!.id)
     : [],
 )
 /** 粘贴格式与已有版本撞车：ttml ↔ format='ttml'；lrc ↔ format='lrc'/'enhanced' */
@@ -286,12 +234,8 @@ const submitting = ref(false)
 
 async function handleSubmit() {
   if (!targetSong.value) { ElMessage.warning('请先选择目标歌曲'); return }
-  const name = contributorName.value.trim()
-  if (!name) { ElMessage.warning('请填写贡献者昵称'); return }
-  if (isNewContributor.value) {
-    const em = email.value.trim()
-    if (!em || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) { ElMessage.warning('新贡献者请填写正确的邮箱地址'); return }
-  }
+  const account = requireAccount()
+  if (!account) return
   const raw = lyrics.value.trim()
   if (!raw) { ElMessage.warning('请粘贴歌词内容（TTML 或逐字 LRC）'); return }
   if (dupFormat.value) { ElMessage.error('你已投过该歌曲的同格式版本，请勿重复投稿'); return }
@@ -374,9 +318,10 @@ async function handleSubmit() {
     }
 
     await api.submitSubmissionV2({
-      submitter_name: name,
-      contact_value: email.value.trim() ? { email: email.value.trim() } : {},
-      contributor_id: selectedContributor.value ? selectedContributor.value.id : null,
+      submitter_name: account.name,
+      // 账号邮箱作通知快照；归属由发布链按 submitter_account_id 兜底（账号即作者）
+      contact_value: { email: account.email },
+      contributor_id: null,
       song_data: {
         type: 'song_version',
         title: targetSong.value.title,
@@ -392,7 +337,7 @@ async function handleSubmit() {
       },
     })
     ElMessage.success('补充版本已提交，进入审核队列')
-    // 重置歌词（歌曲/贡献者保留，同人连投常用）
+    // 重置歌词（目标歌曲保留，身份跟随账号，同人连投常用）
     lyrics.value = ''
     hasRoman.value = false
     emit('submitted')

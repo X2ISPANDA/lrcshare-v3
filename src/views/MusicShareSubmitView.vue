@@ -212,16 +212,11 @@
           </label>
         </div>
 
-        <!-- ===== 第四步：你的信息（与歌词投稿共用 SubmitterIdentityPanel） ===== -->
+        <!-- ===== 第四步：投稿人身份（与歌词投稿共用 SubmitterIdentityPanel，取自当前账号） ===== -->
         <div>
-          <h2 class="text-lg font-semibold text-gray-700 mb-4">4️⃣ 你的信息</h2>
+          <h2 class="text-lg font-semibold text-gray-700 mb-4">4️⃣ 投稿人身份</h2>
 
-          <SubmitterIdentityPanel
-            ref="identityRef"
-            :model-value="identity"
-            variant="music"
-            @update:model-value="onIdentityUpdate"
-          />
+          <SubmitterIdentityPanel />
         </div>
 
         <el-button
@@ -252,7 +247,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useHead } from '@unhead/vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/lib/api'
@@ -266,8 +262,9 @@ import {
   type MusicPlatformKey,
 } from '@/lib/musicPlatforms'
 import { enrichAlbumTracks } from '@/lib/musicAlbumEnrich'
-import { CONTACT_TYPES } from '@/lib/constants'
-import SubmitterIdentityPanel, { type SubmitterIdentity } from '@/components/contributor/SubmitterIdentityPanel.vue'
+import SubmitterIdentityPanel from '@/components/contributor/SubmitterIdentityPanel.vue'
+import { useUserAuth } from '@/composables/useUserAuth'
+import { loginHref } from '@/lib/userApi'
 
 defineOptions({ name: 'MusicShareSubmitView' })
 
@@ -299,22 +296,22 @@ const form = reactive({
   is_own_work: false,
 })
 
-// ============ 投稿人身份（v-model 同步自 SubmitterIdentityPanel；reactive 用 Object.assign 回写） ============
-const identity = reactive<SubmitterIdentity>({
-  name: '',
-  email: '',
-  bio: '',
-  contacts: [{ type: CONTACT_TYPES[0], value: '' }],
-  public_contact: false,
-  request_update: false,
-  request_clear: false,
-})
-/** 身份面板实例：命中的已有贡献者、校验、contact_value 组装由组件提供 */
-const identityRef = ref<InstanceType<typeof SubmitterIdentityPanel> | null>(null)
-const selectedContributor = computed(() => identityRef.value?.selected ?? null)
+// ============ 投稿人身份（账号体系：取自当前登录账号，身份卡片仅展示） ============
+const router = useRouter()
+const { user, init: initAuth } = useUserAuth()
 
-function onIdentityUpdate(v: SubmitterIdentity) {
-  Object.assign(identity, v)
+onMounted(() => { initAuth() })
+
+/** 投稿必须持有登录账号（路由守卫已拦截未登录/未验证；这里防页面停留期间会话失效）。
+ *  失效时提示并跳登录（登录后回到本页），返回 null 中止提交。 */
+function requireAccount(): { id: string; name: string; email: string } | null {
+  const u = user.value
+  if (!u || !(u.name || '').trim()) {
+    ElMessage.warning('登录状态已失效，请重新登录后再投稿')
+    router.push(loginHref('/account/music-share/submit'))
+    return null
+  }
+  return { id: u.id, name: u.name.trim(), email: u.email }
 }
 
 // 切换平台或修改输入后，旧的识别结果作废（避免拿着 A 平台结果配 B 平台链接提交）
@@ -440,8 +437,6 @@ function fmtDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-// 贡献者昵称搜索 / 联系方式动态行 / 锁定与互斥 / 校验，统一由 SubmitterIdentityPanel 承担
-
 // ============ 提交（双层去重 + 写库 + 站长邮件通知） ============
 const submitting = ref(false)
 const submitted = ref(false)
@@ -516,8 +511,9 @@ async function handleSubmit() {
       return
     }
   }
-  // 身份校验（昵称必填；新昵称邮箱选填；邮箱格式；更新·清空互斥；联系方式链接规范）统一在面板内
-  if (!identityRef.value?.validateForSubmit()) return
+  // 投稿人身份：取自账号（路由守卫保证已登录+已验证；这里防会话失效）
+  const account = requireAccount()
+  if (!account) return
   if (!form.reason.trim()) {
     ElMessage.warning('请填写推荐理由（1~200 字）')
     return
@@ -526,9 +522,8 @@ async function handleSubmit() {
     ElMessage.warning('推荐理由最多 200 字')
     return
   }
-  // 联系方式对象（邮箱同属资料，并入 contact_value 的 email 键；锁定已有账号时返回 {}）
-  const contactObj = identityRef.value.buildContactValue()
-  if (!contactObj) return
+  // 联系方式快照：仅保留账号邮箱（供审核结果通知邮件）；其余资料在「公开资料」页自助维护
+  const contactObj = { email: account.email }
 
   // ---- 双层去重（同平台 ID / 跨平台同名同歌手，approved + pending） ----
   if (await blockIfDuplicate()) return
@@ -547,21 +542,21 @@ async function handleSubmit() {
       tracks: resolved.value.media_type === 'album' ? resolved.value.tracks || null : null,
       reason: form.reason.trim(),
       is_own_work: form.is_own_work,
-      contributor_id: selectedContributor.value?.id || null,
-      submitter_name: identity.name.trim(),
-      // 邮箱同属贡献者资料：contact_value 含 email 键；user_email 列作投稿快照供通知邮件
+      // 归属由审核链按 submitter_account_id 兜底（账号即作者，不再选贡献者）
+      contributor_id: null,
+      submitter_name: account.name,
+      // 邮箱快照：submitter_contact 含 email 键；user_email 列供通知邮件
       submitter_contact: contactObj,
-      // 公开意愿：没有任何可公开内容时恒为 false（勾选框此时已置灰，这里再兜底）
-      submitter_public_contact: Object.keys(contactObj).length > 0 && identity.public_contact,
-      user_email: (contactObj['email'] as string | undefined) || null,
-      // 借歌曲投稿更新/清空资料：仅命中已有贡献者时有效；bio 在纯引用身份时不下发
-      submitter_request_update: !!selectedContributor.value && identity.request_update,
-      submitter_request_clear: !!selectedContributor.value && identity.request_clear,
-      submitter_bio: selectedContributor.value && !identity.request_update ? null : identity.bio || null,
+      // 公开意愿在「公开资料」页自助维护：投稿不再携带
+      submitter_public_contact: false,
+      user_email: account.email,
+      submitter_request_update: false,
+      submitter_request_clear: false,
+      submitter_bio: null,
     })
     lastTitle.value = form.title.trim()
     submitted.value = true
-    notifyAdmin(identity.name.trim(), `【歌曲分享】${musicPlatformLabel(resolved.value.platform)} · ${form.title.trim()}`)
+    notifyAdmin(account.name, `【歌曲分享】${musicPlatformLabel(resolved.value.platform)} · ${form.title.trim()}`)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   } catch (e) {
     console.error('submit music share failed', e)
@@ -598,7 +593,7 @@ function resetForm() {
   form.artist = ''
   form.reason = ''
   form.is_own_work = false
-  // 昵称保留（同人连续分享常用），邮箱与联系方式也保留
+  // 身份跟随账号，无需清空（同人连续分享常用）
 }
 </script>
 
