@@ -36,21 +36,12 @@
       </div>
 
       <div v-show="!submitted && submitMode === 'song'" class="space-y-6">
-        <!-- ===== 你的信息 ===== -->
+        <!-- ===== 投稿人身份 ===== -->
         <div class="border-b pb-6">
-          <h2 class="text-lg font-semibold text-gray-700 mb-4">👤 你的信息</h2>
+          <h2 class="text-lg font-semibold text-gray-700 mb-4">👤 投稿人身份</h2>
 
-          <!-- 投稿人身份：昵称/邮箱/简介/联系方式/更新·清空/公开（歌词页与歌曲分享页共用组件） -->
-          <SubmitterIdentityPanel
-            ref="identityRef"
-            :model-value="userForm"
-            variant="lyric"
-            :require-email-for-new="true"
-            show-profile-only-button
-            :submitting="submitting"
-            @update:model-value="onIdentityUpdate"
-            @profile-submit="handleProfileSubmit"
-          />
+          <!-- 投稿人身份：取自当前登录账号（歌词页与歌曲分享页共用组件）；资料修改去「公开资料」页 -->
+          <SubmitterIdentityPanel />
         </div>
 
         <!-- 上传须知（投稿前必看，单曲/批量都适用） -->
@@ -284,14 +275,9 @@
       <!-- 提交成功 -->
       <div v-show="submitted" class="text-center py-12">
         <div class="text-6xl mb-4">✅</div>
-        <h2 class="text-2xl font-bold text-gray-800 mb-2">{{ submittedType === 'profile' ? '资料更新已提交！' : '提交成功！' }}</h2>
+        <h2 class="text-2xl font-bold text-gray-800 mb-2">提交成功！</h2>
         <p class="text-gray-500 mb-6">
-          <template v-if="submittedType === 'profile'">
-            我们已经收到您的资料更新请求，管理员会尽快审核。<br v-if="userForm.email" />审核结果将通过邮件通知您，请留意查收。
-          </template>
-          <template v-else>
-            我们已经收到您的歌词投稿，管理员会尽快审核。<br v-if="userForm.email" />审核结果将通过邮件通知您，请留意查收。
-          </template>
+          我们已经收到您的歌词投稿，管理员会尽快审核。<br v-if="user?.email" />审核结果将通过邮件通知您，请留意查收。
         </p>
         <div class="flex items-center justify-center gap-3">
           <button class="px-6 py-2 bg-pink-500 text-white rounded-lg hover:bg-pink-600" @click="continueSubmit">继续投稿</button>
@@ -304,9 +290,12 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useHead } from '@unhead/vue'
 import { api } from '@/lib/api'
-import { CONTACT_TYPES, VALIDATION_ABORT } from '@/lib/constants'
+import { VALIDATION_ABORT } from '@/lib/constants'
+import { useUserAuth } from '@/composables/useUserAuth'
+import { loginHref } from '@/lib/userApi'
 import { parseTtmlToRows, rowsToLrcText, splitLrcToVersions, parseLrcToRows, composeMixedLrc, rowsHaveWordTags, lyricInputPlaceholder, type LyricKind } from '@/lib/lyricLines'
 import LyricVersionsEditor, { type LyricVersionForm } from '@/components/common/LyricVersionsEditor.vue'
 import LyricFormatHint from '@/components/common/LyricFormatHint.vue'
@@ -315,18 +304,19 @@ import ArtistTagInput from '@/components/submit/ArtistTagInput.vue'
 import DurationInput from '@/components/common/DurationInput.vue'
 import BatchSubmitPanel from '@/components/submit/BatchSubmitPanel.vue'
 import VersionSubmitPanel from '@/components/submit/VersionSubmitPanel.vue'
-import SubmitterIdentityPanel, { type SubmitterIdentity } from '@/components/contributor/SubmitterIdentityPanel.vue'
+import SubmitterIdentityPanel from '@/components/contributor/SubmitterIdentityPanel.vue'
 import type { AlbumWithArtists } from '@/lib/types'
 
 defineOptions({ name: 'SubmitView' })
 
 useHead({ title: '投稿歌词 - LrcShare' })
 
-// ============ 全量数据（客户端加载，供 tag 过滤/专辑联想/贡献者搜索） ============
+// ============ 全量数据（客户端加载，供 tag 过滤/专辑联想） ============
 const allArtists = ref<Artist[]>([])
 const allAlbums = ref<AlbumWithArtists[]>([])
 
 onMounted(async () => {
+  initAuth()
   try {
     const [artists, albums] = await Promise.all([api.getArtists(), api.getAlbums()])
     allArtists.value = artists
@@ -336,24 +326,20 @@ onMounted(async () => {
   }
 })
 
-// ============ 用户信息（v-model 同步自 SubmitterIdentityPanel；reactive 不便整体替换，用 Object.assign 回写） ============
-const userForm = reactive<SubmitterIdentity>({
-  name: '',
-  email: '',
-  bio: '',
-  contacts: [{ type: CONTACT_TYPES[0], value: '' }],
-  public_contact: false,
-  request_update: false,
-  request_clear: false,
-})
+// ============ 投稿人身份（账号体系：取自当前登录账号，身份卡片仅展示） ============
+const router = useRouter()
+const { user, init: initAuth } = useUserAuth()
 
-/** 身份面板实例：命中的已有贡献者、校验、contact_value 组装都由组件提供 */
-const identityRef = ref<InstanceType<typeof SubmitterIdentityPanel> | null>(null)
-/** 选中已有贡献者（新昵称/未命中为 null）——保留同名 computed，三条提交路径继续复用 */
-const selectedContributor = computed(() => identityRef.value?.selected ?? null)
-
-function onIdentityUpdate(v: SubmitterIdentity) {
-  Object.assign(userForm, v)
+/** 投稿必须持有登录账号（路由守卫已拦截未登录/未验证；这里防页面停留期间会话失效）。
+ *  失效时提示并跳登录（登录后回到本页），返回 null 中止提交。 */
+function requireAccount(): { id: string; name: string; email: string } | null {
+  const u = user.value
+  if (!u || !(u.name || '').trim()) {
+    ElMessage.warning('登录状态已失效，请重新登录后再投稿')
+    router.push(loginHref('/account/submit'))
+    return null
+  }
+  return { id: u.id, name: u.name.trim(), email: u.email }
 }
 
 
@@ -475,7 +461,6 @@ function selectAlbum(a: AlbumWithArtists) {
 
 // ============ 提交 ============
 const submitted = ref(false)
-const submittedType = ref<'song' | 'profile'>('song')
 const submitting = ref(false)
 /** 投稿模式：新歌曲 / 为已有歌曲补充版本（VersionSubmitPanel 独立处理表单与提交） */
 const submitMode = ref<'song' | 'version'>('song')
@@ -483,13 +468,13 @@ const submitMode = ref<'song' | 'version'>('song')
 /** 补充版本面板提交成功：复用同一成功页 */
 function onVersionSubmitted() {
   submitted.value = true
-  submittedType.value = 'song'
 }
 
 async function handleSubmit() {
-  // 身份校验（昵称/新用户邮箱/邮箱格式/更新·清空互斥/联系方式链接规范）统一在面板内
-  if (!identityRef.value?.validateForSubmit()) return
-  const name = (userForm.name || '').trim()
+  // 投稿人身份：取自账号（路由守卫保证已登录+已验证；这里防会话失效）
+  const account = requireAccount()
+  if (!account) return
+  const name = account.name
 
   if (!song.title.trim() || song.artists.length === 0 || !albumName.value.trim() || !song.lrcText.trim()) {
     ElMessage.warning('请填写所有必填的歌曲字段（歌曲名/歌手/专辑/歌词）')
@@ -504,9 +489,8 @@ async function handleSubmit() {
     return
   }
 
-  // 联系方式：组件按锁定状态组装（邮箱始终并入；锁定已有账号时其余方式不带），失败已弹提示
-  const contactObj = identityRef.value.buildContactValue()
-  if (!contactObj) return
+  // 联系方式快照：仅保留账号邮箱（供审核结果通知邮件）；其余资料在「公开资料」页自助维护
+  const contactObj = { email: account.email }
 
   // 歌词：提交前未自动拆分则静默拆分一次（兜底）；已解析 → versions + 合成 lrc_text；否则原样
   // TTML：原文先截留进 ttml_text（对唱/分屏/样式零丢失），降级 LRC 照常走 versions / lrc_text
@@ -569,15 +553,16 @@ async function handleSubmit() {
     await api.submitSubmissionV2({
       submitter_name: name,
       contact_value: contactObj,
-      submitter_public_contact: !!userForm.public_contact,
-      contributor_id: selectedContributor.value ? selectedContributor.value.id : null,
-      submitter_request_update: !!(selectedContributor.value && userForm.request_update),
-      submitter_request_clear: !!(selectedContributor.value && userForm.request_clear),
-      submitter_bio: selectedContributor.value && !userForm.request_update ? null : userForm.bio || null,
+      // 资料在「公开资料」页自助维护：投稿不再携带更新/清空/公开意愿
+      submitter_public_contact: false,
+      // 归属由发布链按 submitter_account_id 兜底（账号即作者，不再选贡献者）
+      contributor_id: null,
+      submitter_request_update: false,
+      submitter_request_clear: false,
+      submitter_bio: null,
       song_data: songData,
     })
     submitted.value = true
-    submittedType.value = 'song'
     window.scrollTo({ top: 0, behavior: 'smooth' })
     // 新投稿通知站长（fire-and-forget：邮件失败不影响投稿结果）
     notifyAdminNewSubmission(name, songData.title)
@@ -589,10 +574,9 @@ async function handleSubmit() {
   }
 }
 
-/** 继续投稿：回到表单，清空歌曲部分，「你的信息」保留（同人连投常用），滚动回顶部 */
+/** 继续投稿：回到表单，清空歌曲部分（身份跟随账号，无需清空），滚动回顶部 */
 function continueSubmit() {
   submitted.value = false
-  submittedType.value = 'song'
   // 清空歌曲表单（单曲 + 批量面板的公共专辑选择）
   Object.assign(song, { title: '', artists: [], albumArtists: [], lyricists: [], composers: [], arrangers: [], duration: '', track: '', lrcText: '', videoUrl: '' })
   lyricVersions.value = []
@@ -605,40 +589,6 @@ function continueSubmit() {
   albumDropdownOpen.value = false
   mode.value = 'single'
   window.scrollTo({ top: 0, behavior: 'smooth' })
-}
-
-/** 仅提交资料更新（type=profile 投稿）：不投歌词，单独进审核队列，通过后覆盖贡献者字段 */
-async function handleProfileSubmit() {
-  // 校验（必须命中已有贡献者/勾选更新、邮箱格式、联系方式链接、至少一项内容）在面板内
-  if (!identityRef.value?.validateForProfileUpdate()) return
-  const contactObj = identityRef.value.buildContactValue()
-  if (!contactObj) return
-  // 校验已保证命中已有贡献者；取本地常量帮助 TS 收窄，同时防极端情况下实例变化
-  const sc = selectedContributor.value
-  if (!sc) return
-
-  submitting.value = true
-  try {
-    await api.submitSubmissionV2({
-      submitter_name: sc.name,
-      contact_value: contactObj,
-      submitter_public_contact: !!userForm.public_contact,
-      contributor_id: sc.id,
-      submitter_request_update: true,
-      submitter_request_clear: false,
-      submitter_bio: userForm.bio || null,
-      song_data: { type: 'profile', title: '资料更新' } as any,
-    })
-    submitted.value = true
-    submittedType.value = 'profile'
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-    notifyAdminNewSubmission(sc.name, '资料更新')
-  } catch (err: any) {
-    console.error(err)
-    ElMessage.error(err?.message || '网络错误，请稍后重试')
-  } finally {
-    submitting.value = false
-  }
 }
 
 /** 调用邮件服务（Netlify Functions mailer.mjs 的 notify action）通知站长收到新投稿 */
@@ -654,48 +604,19 @@ function notifyAdminNewSubmission(userName: string, songTitle: string) {
 
 // ============ 批量投稿（BatchSubmitPanel 桥接：用户信息校验 + 单首提交） ============
 
-/** 校验「你的信息」区（昵称/邮箱/互斥）；不通过抛 VALIDATION_ABORT 供面板中止整批。
- *  联系方式链接规范在 submitBatchOne 组装 contact_value 时再兜底（失败同样中止本批） */
-function validateUserInfoForBatch() {
-  const name = (userForm.name || '').trim()
-  const email = (userForm.email || '').trim()
-  if (!name) {
-    ElMessage.warning('请先在「你的信息」中填写昵称')
-    throw new Error(VALIDATION_ABORT)
-  }
-  if (!selectedContributor.value && !email) {
-    ElMessage.warning('请先在「你的信息」中填写邮箱')
-    throw new Error(VALIDATION_ABORT)
-  }
-  if (email) {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-    if (!emailRegex.test(email)) {
-      ElMessage.warning('请填写正确的邮箱地址')
-      throw new Error(VALIDATION_ABORT)
-    }
-  }
-  if (selectedContributor.value && userForm.request_clear && userForm.request_update) {
-    ElMessage.warning('更新信息和清空信息不能同时勾选')
-    throw new Error(VALIDATION_ABORT)
-  }
-}
-
-/** 面板逐首调用：校验用户信息（每首提交前都校验，改了也能拦住）+ 组装 payload（带批次 ID）+ 提交。
+/** 面板逐首调用：校验账号身份（每首提交前都校验，会话失效也能拦住）+ 组装 payload（带批次 ID）+ 提交。
  *  batchId 由面板生成并保证「同一批动作」始终一致（失败重试沿用，清空重来换新） */
 async function submitBatchOne(songData: any, batchId: string, batchSize: number) {
-  validateUserInfoForBatch()
-  const name = (userForm.name || '').trim()
-  // 组件组装：邮箱始终并入；锁定已有账号时其余联系方式不带；链接非法时中止整批
-  const contactObj = identityRef.value?.buildContactValue()
-  if (!contactObj) throw new Error(VALIDATION_ABORT)
+  const account = requireAccount()
+  if (!account) throw new Error(VALIDATION_ABORT)
   await api.submitSubmissionV2({
-    submitter_name: name,
-    contact_value: contactObj,
-    submitter_public_contact: !!userForm.public_contact,
-    contributor_id: selectedContributor.value ? selectedContributor.value.id : null,
-    submitter_request_update: !!(selectedContributor.value && userForm.request_update),
-    submitter_request_clear: !!(selectedContributor.value && userForm.request_clear),
-    submitter_bio: selectedContributor.value && !userForm.request_update ? null : userForm.bio || null,
+    submitter_name: account.name,
+    contact_value: { email: account.email },
+    submitter_public_contact: false,
+    contributor_id: null,
+    submitter_request_update: false,
+    submitter_request_clear: false,
+    submitter_bio: null,
     song_data: songData,
     batch_id: batchId,
     batch_size: batchSize,
@@ -705,9 +626,8 @@ async function submitBatchOne(songData: any, batchId: string, batchSize: number)
 /** 面板全部提交完成：切成功页（复用单曲成功提示）+ 站长通知按批合并为一封 */
 function onBatchDone(count: number, summary: { album: string; batchId: string }) {
   submitted.value = true
-  submittedType.value = 'song'
   ElMessage.success(`批量投稿完成，共 ${count} 首已进入审核队列`)
-  const name = (userForm.name || '').trim()
+  const name = (user.value?.name || '').trim()
   notifyAdminNewSubmission(name, `【批量投稿】${summary.album ? `《${summary.album}》` : ''}等 ${count} 首歌曲`)
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
