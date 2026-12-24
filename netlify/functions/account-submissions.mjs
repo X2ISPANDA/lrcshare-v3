@@ -1,5 +1,5 @@
 /**
- * GET /api/account/submissions?page=1&pageSize=20&status=pending
+ * GET /api/account/submissions?page=1&pageSize=20&status=pending&q=关键词
  * 返回当前 Better Auth 账号名下的一切内容（账号 = 作者 = 投稿人）：
  * - 已发布歌曲：songs.contributor_id = 账号 AND status='published'
  * - 他人歌曲的补充版本：lyric_versions.contributor_id = 账号 AND status='published'，
@@ -8,6 +8,8 @@
  * - 在审 / 被拒 / 已撤回投稿：submissions / music_shares.submitter_account_id = 账号
  * 已通过的投稿不单独列，由其发布产物代表。
  * 各源独立查询（allSettled 失败隔离）：单源失败不拖垮整页，仅标记 partial。
+ * q 搜索仅匹配标题（songs.title / 版本父歌标题 / music_shares.title / submissions.song_data->>title），
+ * counts 随 q 同步过滤，保证分页总数与搜索结果一致。
  */
 import { supabaseRest } from './_lib/supabase-rest.mjs'
 import { handleUserError, json, requireVerifiedUser, userHandler } from './_lib/user-http.mjs'
@@ -15,6 +17,11 @@ import { handleUserError, json, requireVerifiedUser, userHandler } from './_lib/
 const PAGE_SIZE_MAX = 50
 const STATUS = new Set(['pending', 'approved', 'rejected', 'withdrawn'])
 const SUBMISSION_OPEN_STATUS = 'in.(pending,rejected,withdrawn)'
+
+/** PostgREST 的 ilike 用 * 作通配，只保留中英文、数字、空格与少量安全符号。 */
+function sanitizeKeyword(value) {
+  return String(value || '').replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().slice(0, 50)
+}
 
 function titleFromSongData(songData, fallback = '未命名投稿') {
   if (!songData || typeof songData !== 'object') return fallback
@@ -61,6 +68,12 @@ export default userHandler(async request => {
     }
     const statusParam = url.searchParams.get('status') || ''
     const status = STATUS.has(statusParam) ? statusParam : ''
+    const keyword = sanitizeKeyword(url.searchParams.get('q'))
+    // 搜索仅匹配标题；q 为空时不加过滤。版本源经 songs!inner 嵌入过滤父歌标题，
+    // 投稿源标题在 song_data jsonb 里，用 PostgREST 的 ->> 取键过滤。
+    const titleFilter = keyword ? { title: `ilike.*${keyword}*` } : {}
+    const versionTitleFilter = keyword ? { 'songs.title': `ilike.*${keyword}*` } : {}
+    const submissionTitleFilter = keyword ? { 'song_data->>title': `ilike.*${keyword}*` } : {}
     const from = (page - 1) * pageSize
     // 各源先各自取到当前页所需的累计位置，再统一按时间排序后切片。
     // 不能只各取 pageSize 再合并，否则被当前页挤掉的记录会在下一页因 offset 前进而漏掉。
@@ -80,6 +93,7 @@ export default userHandler(async request => {
           select: 'id,title,created_at,song_contributors(role,artist_id)',
           contributor_id: `eq.${uid}`,
           status: 'eq.published',
+          ...titleFilter,
           order: 'created_at.desc',
           limit: fetchLimit,
         },
@@ -90,6 +104,7 @@ export default userHandler(async request => {
           contributor_id: `eq.${uid}`,
           status: 'eq.published',
           'songs.or': versionSongFilter,
+          ...versionTitleFilter,
           order: 'created_at.desc',
           limit: fetchLimit,
         },
@@ -99,6 +114,7 @@ export default userHandler(async request => {
           select: 'id,title,artist,media_type,platform,created_at,approved_at',
           contributor_id: `eq.${uid}`,
           status: 'eq.approved',
+          ...titleFilter,
           order: 'created_at.desc',
           limit: fetchLimit,
         },
@@ -110,6 +126,7 @@ export default userHandler(async request => {
           select: 'id,status,reject_reason,created_at,approved_at,rejected_at,contributor_id,user_name,song_data,batch_id,batch_size',
           submitter_account_id: `eq.${uid}`,
           status: submissionStatusFilter,
+          ...submissionTitleFilter,
           order: 'created_at.desc',
           limit: fetchLimit,
         },
@@ -121,6 +138,7 @@ export default userHandler(async request => {
             select: 'id,status,reject_reason,created_at,approved_at,reviewed_at,contributor_id,submitter_name,title,artist,media_type,platform',
             submitter_account_id: `eq.${uid}`,
             status: submissionStatusFilter,
+            ...titleFilter,
             order: 'created_at.desc',
             limit: fetchLimit,
           },
@@ -128,16 +146,16 @@ export default userHandler(async request => {
       }
     }
 
-    // counts 与筛选无关，始终统计全部状态桶（独立 count 查询，失败置 null）
+    // counts 与状态筛选无关（始终统计全部状态桶），但随 q 同步过滤（独立 count 查询，失败置 null）
     const countJobs = [
-      ['songsPublished', countRows('songs', { select: 'id', contributor_id: `eq.${uid}`, status: 'eq.published' })],
-      ['versionsPublished', countRows('lyric_versions', { select: 'id,songs!inner(id)', contributor_id: `eq.${uid}`, status: 'eq.published', 'songs.or': versionSongFilter })],
-      ['sharesPublished', countRows('music_shares', { select: 'id', contributor_id: `eq.${uid}`, status: 'eq.approved' })],
-      ['submissionsPending', countRows('submissions', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.pending' })],
-      ['submissionsRejected', countRows('submissions', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.rejected' })],
-      ['submissionsWithdrawn', countRows('submissions', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.withdrawn' })],
-      ['sharesPending', countRows('music_shares', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.pending' })],
-      ['sharesRejected', countRows('music_shares', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.rejected' })],
+      ['songsPublished', countRows('songs', { select: 'id', contributor_id: `eq.${uid}`, status: 'eq.published', ...titleFilter })],
+      ['versionsPublished', countRows('lyric_versions', { select: 'id,songs!inner(id)', contributor_id: `eq.${uid}`, status: 'eq.published', 'songs.or': versionSongFilter, ...versionTitleFilter })],
+      ['sharesPublished', countRows('music_shares', { select: 'id', contributor_id: `eq.${uid}`, status: 'eq.approved', ...titleFilter })],
+      ['submissionsPending', countRows('submissions', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.pending', ...submissionTitleFilter })],
+      ['submissionsRejected', countRows('submissions', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.rejected', ...submissionTitleFilter })],
+      ['submissionsWithdrawn', countRows('submissions', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.withdrawn', ...submissionTitleFilter })],
+      ['sharesPending', countRows('music_shares', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.pending', ...titleFilter })],
+      ['sharesRejected', countRows('music_shares', { select: 'id', submitter_account_id: `eq.${uid}`, status: 'eq.rejected', ...titleFilter })],
     ]
 
     const settled = await Promise.allSettled([...listJobs.map(([, p]) => p), ...countJobs.map(([, p]) => p)])
