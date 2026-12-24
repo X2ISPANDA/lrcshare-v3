@@ -84,7 +84,6 @@ declare module 'vue' {
     SearchOverlay: typeof import('./src/components/layout/SearchOverlay.vue')['default']
     SongFormDialog: typeof import('./src/components/admin/SongFormDialog.vue')['default']
     SongNfcCard: typeof import('./src/components/common/SongNfcCard.vue')['default']
-    SubmitterIdentityPanel: typeof import('./src/components/contributor/SubmitterIdentityPanel.vue')['default']
     TtmlReviewPreview: typeof import('./src/components/common/TtmlReviewPreview.vue')['default']
     TwoFactorSection: typeof import('./src/components/account/TwoFactorSection.vue')['default']
     VersionSortDialog: typeof import('./src/components/admin/VersionSortDialog.vue')['default']
