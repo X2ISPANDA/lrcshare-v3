@@ -3,15 +3,20 @@
     <div class="flex items-center justify-between gap-4 mb-6">
       <div>
         <h1 class="text-2xl font-bold">我的投稿</h1>
-        <p class="text-sm text-gray-500 mt-1">这里只显示当前账号提交的歌词、补充版本、资料更新和歌曲分享。</p>
+        <p class="text-sm text-gray-500 mt-1">这里展示当前账号名下的一切内容：已发布的歌曲、补充版本、歌曲分享，以及待审核 / 未通过 / 已撤回的投稿。</p>
       </div>
       <RouterLink to="/account/submit" class="px-4 py-2 rounded-lg bg-pink-600 text-white text-sm whitespace-nowrap">继续投稿</RouterLink>
     </div>
 
     <div class="flex gap-2 mb-5 text-sm">
       <button v-for="tab in tabs" :key="tab.value" class="px-3 py-1.5 rounded-full" :class="status === tab.value ? 'bg-pink-600 text-white' : 'bg-white text-gray-600'" @click="changeStatus(tab.value)">
-        {{ tab.label }}
+        {{ tab.label }}<span v-if="tabCount(tab) !== null" class="ml-1 opacity-80">{{ tabCount(tab) }}</span>
       </button>
+    </div>
+
+    <div v-if="partial" class="mb-4 rounded-lg bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800 flex items-center justify-between gap-3">
+      <span>部分数据加载失败，列表可能不完整。</span>
+      <button class="underline whitespace-nowrap" @click="load">重试</button>
     </div>
 
     <div v-if="loading" class="bg-white rounded-xl p-10 text-center text-gray-400">加载中…</div>
@@ -20,7 +25,7 @@
       <button class="px-4 py-2 border rounded-lg" @click="load">重试</button>
     </div>
     <div v-else-if="!items.length" class="bg-white rounded-xl p-12 text-center text-gray-500">
-      当前筛选下还没有投稿。
+      当前筛选下还没有内容。
     </div>
 
     <div v-else class="space-y-3">
@@ -28,12 +33,13 @@
         <div class="flex items-start justify-between gap-4">
           <div class="min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-600">{{ kindLabel(item.kind) }}</span>
+              <span class="text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-600">{{ kindLabel(item) }}</span>
               <h2 class="font-medium truncate">{{ item.title }}</h2>
             </div>
             <p v-if="item.artist" class="text-sm text-gray-500 mt-1">{{ item.artist }}</p>
-            <p class="text-xs text-gray-400 mt-2">提交于 {{ formatTime(item.created_at) }}</p>
-            <p v-if="item.reviewed_at && item.status !== 'pending'" class="text-xs text-gray-400 mt-1">审核于 {{ formatTime(item.reviewed_at) }}</p>
+            <p v-if="item.kind === 'song_version' && item.format" class="text-xs text-gray-400 mt-1">{{ formatLabel(item.format) }} 版本</p>
+            <p class="text-xs text-gray-400 mt-2">{{ item.status === 'approved' ? '发布于' : '提交于' }} {{ formatTime(item.created_at) }}</p>
+            <p v-if="item.reviewed_at && item.status !== 'pending' && item.status !== 'approved'" class="text-xs text-gray-400 mt-1">审核于 {{ formatTime(item.reviewed_at) }}</p>
           </div>
           <span class="text-xs px-2.5 py-1 rounded-full whitespace-nowrap" :class="statusClass(item.status)">{{ statusLabel(item.status) }}</span>
         </div>
@@ -66,6 +72,8 @@ interface MySubmission {
   reject_reason: string | null
   created_at: string
   reviewed_at: string | null
+  song_id?: string | null
+  format?: string | null
 }
 
 const router = useRouter()
@@ -76,23 +84,37 @@ const error = ref('')
 const page = ref(1)
 const hasMore = ref(false)
 const status = ref('')
+const counts = ref<Record<string, number | null> | null>(null)
+const partial = ref(false)
 const tabs = [
-  { value: '', label: '全部' },
-  { value: 'pending', label: '待审核' },
-  { value: 'approved', label: '已通过' },
-  { value: 'rejected', label: '未通过' },
+  { value: '', label: '全部', countKey: 'total' },
+  { value: 'pending', label: '待审核', countKey: 'pending' },
+  { value: 'approved', label: '已发布', countKey: 'approved' },
+  { value: 'rejected', label: '未通过', countKey: 'rejected' },
 ]
 
-function kindLabel(kind: string) {
-  return ({ song: '歌词投稿', song_version: '补充版本', profile: '资料更新', music_share: '歌曲分享' } as Record<string, string>)[kind] || '投稿'
+function tabCount(tab: { countKey: string }): number | null {
+  const value = counts.value?.[tab.countKey]
+  return typeof value === 'number' ? value : null
+}
+/** 类型徽标：已发布产物按作品类型显示；在审/被拒/撤回投稿按投稿类型显示 */
+function kindLabel(item: MySubmission) {
+  if (item.status === 'approved') {
+    return ({ song: '歌曲', song_version: '补充版本', music_share: '歌曲分享' } as Record<string, string>)[item.kind] || '内容'
+  }
+  return ({ song: '歌词投稿', song_version: '补充版本', profile: '资料更新', music_share: '歌曲分享' } as Record<string, string>)[item.kind] || '投稿'
 }
 function statusLabel(value: string) {
-  return ({ pending: '待审核', approved: '已通过', rejected: '未通过', withdrawn: '已撤回' } as Record<string, string>)[value] || value
+  return ({ pending: '待审核', approved: '已发布', rejected: '未通过', withdrawn: '已撤回' } as Record<string, string>)[value] || value
 }
 function statusClass(value: string) {
   if (value === 'approved') return 'bg-green-50 text-green-700'
   if (value === 'rejected') return 'bg-red-50 text-red-700'
+  if (value === 'withdrawn') return 'bg-gray-100 text-gray-500'
   return 'bg-amber-50 text-amber-700'
+}
+function formatLabel(value: string) {
+  return ({ ttml: 'TTML', enhanced: '逐字 LRC', lrc: 'LRC' } as Record<string, string>)[value] || value
 }
 function formatTime(value: string) {
   if (!value) return '—'
@@ -106,9 +128,11 @@ async function load() {
   try {
     const query = new URLSearchParams({ page: String(page.value), pageSize: '20' })
     if (status.value) query.set('status', status.value)
-    const result = await userFetch<{ data: { items: MySubmission[]; hasMore: boolean } }>(`/api/account/submissions?${query}`)
+    const result = await userFetch<{ data: { items: MySubmission[]; hasMore: boolean; counts?: Record<string, number | null>; partial?: boolean } }>(`/api/account/submissions?${query}`)
     items.value = result.data.items
     hasMore.value = result.data.hasMore
+    counts.value = result.data.counts ?? null
+    partial.value = !!result.data.partial
   } catch (e) {
     if (e instanceof UserApiError && e.status === 401) {
       await router.replace(`/login?redirect=${encodeURIComponent('/account/submissions')}`)

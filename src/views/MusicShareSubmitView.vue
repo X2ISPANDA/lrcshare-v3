@@ -212,13 +212,6 @@
           </label>
         </div>
 
-        <!-- ===== 第四步：投稿人身份（与歌词投稿共用 SubmitterIdentityPanel，取自当前账号） ===== -->
-        <div>
-          <h2 class="text-lg font-semibold text-gray-700 mb-4">4️⃣ 投稿人身份</h2>
-
-          <SubmitterIdentityPanel />
-        </div>
-
         <el-button
           type="primary"
           class="w-full !bg-pink-500 hover:!bg-pink-600 !border-pink-500 py-2.5 text-base"
@@ -262,7 +255,6 @@ import {
   type MusicPlatformKey,
 } from '@/lib/musicPlatforms'
 import { enrichAlbumTracks } from '@/lib/musicAlbumEnrich'
-import SubmitterIdentityPanel from '@/components/contributor/SubmitterIdentityPanel.vue'
 import { useUserAuth } from '@/composables/useUserAuth'
 import { loginHref } from '@/lib/userApi'
 
@@ -296,7 +288,7 @@ const form = reactive({
   is_own_work: false,
 })
 
-// ============ 投稿人身份（账号体系：取自当前登录账号，身份卡片仅展示） ============
+// ============ 投稿人身份（账号体系：取自当前登录账号） ============
 const router = useRouter()
 const { user, init: initAuth } = useUserAuth()
 

@@ -32,17 +32,6 @@
       目标歌曲：<b>{{ fixedSong.title }}</b>
     </div>
 
-    <!-- 投稿人身份：取自当前登录账号（不再搜索贡献者/手填昵称邮箱） -->
-    <div class="rounded-lg bg-pink-50/50 border border-pink-100 px-3.5 py-2.5 text-sm text-gray-600">
-      投稿身份：<b>{{ user?.name || '账号加载中…' }}</b>
-      <span class="text-xs text-gray-400">（取自当前登录账号，审核结果通知发送到账号邮箱）</span>
-    </div>
-
-    <!-- 资料维护提示：简介/联系方式/公开设置统一在「公开资料」页自助维护 -->
-    <p class="text-xs text-gray-400 mt-2">
-      如需修改昵称、简介、联系方式与公开设置，请前往用户中心「公开资料」页保存，即时生效。
-    </p>
-
     <!-- 已有版本提示 + 查重 -->
     <div v-if="targetSong" class="text-xs space-y-1">
       <div class="text-gray-500">

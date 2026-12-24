@@ -36,14 +36,6 @@
       </div>
 
       <div v-show="!submitted && submitMode === 'song'" class="space-y-6">
-        <!-- ===== 投稿人身份 ===== -->
-        <div class="border-b pb-6">
-          <h2 class="text-lg font-semibold text-gray-700 mb-4">👤 投稿人身份</h2>
-
-          <!-- 投稿人身份：取自当前登录账号（歌词页与歌曲分享页共用组件）；资料修改去「公开资料」页 -->
-          <SubmitterIdentityPanel />
-        </div>
-
         <!-- 上传须知（投稿前必看，单曲/批量都适用） -->
         <div class="text-sm text-red-700 bg-red-50 border border-red-300 rounded-lg px-4 py-3 mb-6 space-y-2">
           <p class="font-semibold text-red-800">⚠️ 注意事项</p>
@@ -304,7 +296,6 @@ import ArtistTagInput from '@/components/submit/ArtistTagInput.vue'
 import DurationInput from '@/components/common/DurationInput.vue'
 import BatchSubmitPanel from '@/components/submit/BatchSubmitPanel.vue'
 import VersionSubmitPanel from '@/components/submit/VersionSubmitPanel.vue'
-import SubmitterIdentityPanel from '@/components/contributor/SubmitterIdentityPanel.vue'
 import type { AlbumWithArtists } from '@/lib/types'
 
 defineOptions({ name: 'SubmitView' })
@@ -326,7 +317,7 @@ onMounted(async () => {
   }
 })
 
-// ============ 投稿人身份（账号体系：取自当前登录账号，身份卡片仅展示） ============
+// ============ 投稿人身份（账号体系：取自当前登录账号） ============
 const router = useRouter()
 const { user, init: initAuth } = useUserAuth()
 
